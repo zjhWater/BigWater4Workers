@@ -51,7 +51,6 @@
       workRecordAuto: '累计开机且在座的时长',
       size: '画面大小',
       fontSize: '角标字号',
-      testNow: '立即测试',
       resume: '恢复提醒',
       guide: '参考《中国居民膳食指南（2022）》：成年男性每天饮水 1700ml、女性 1500ml。',
       cardTitle: '站起来活动活动，喝点水',
@@ -80,7 +79,6 @@
       hintPaused: '已暂停到今天结束，可点「恢复提醒」提前恢复',
       hintNext: function (c) { return '下次提醒 ' + c },
       titleWater: function (d, g) { return ' · 水 ' + d + '/' + g + ' 杯' },
-      waterNote: '每 60 分钟蓄满一杯（人在电脑前就蓄水）',
       durHM: function (h, m) { return h + ' 小时 ' + m + ' 分' },
       durMin: function (m) { return m + ' 分钟' },
       cupN: function (i) { return '第 ' + i + ' 杯水' }
@@ -101,7 +99,6 @@
       workRecordAuto: 'desk time since boot',
       size: 'Size',
       fontSize: 'Badge size',
-      testNow: 'Test now',
       resume: 'Resume',
       guide: 'Reference: Chinese Dietary Guidelines (2022) — 1700 ml a day for adult men, 1500 ml for adult women.',
       cardTitle: 'Time to stand up and drink some water',
@@ -130,7 +127,6 @@
       hintPaused: 'Paused until end of day — Resume restores it earlier',
       hintNext: function (c) { return 'Next reminder ' + c },
       titleWater: function (d, g) { return ' · water ' + d + '/' + g },
-      waterNote: 'One cup per hour of desk time',
       durHM: function (h, m) { return h + 'h ' + m + 'm' },
       durMin: function (m) { return m + ' min' },
       cupN: function (i) { return 'Cup ' + i }
@@ -710,8 +706,7 @@
     '    <label class="field"><span data-i18n="workRecord">工作记录</span><input id="fShowWork" type="checkbox"><em data-i18n="workRecordAuto">累计工作时段内在岗时长</em></label>',
     '    <label class="field"><span data-i18n="size">画面大小</span><input id="fScale" type="range" min="50" max="300" step="5"><em class="scaleval" id="fScaleVal">100%</em></label>',
     '    <label class="field"><span data-i18n="fontSize">角标字号</span><input id="fFont" type="range" min="20" max="48" step="2"><em class="scaleval" id="fFontVal">32px</em></label>',
-    '    <div class="row"><button class="ghost" id="testNow" data-i18n="testNow">立即测试</button><button class="ghost" id="resumeBtn" hidden data-i18n="resume">恢复提醒</button></div>',
-    '    <p class="note" id="waterNote"></p>',
+    '    <div class="row"><button class="ghost" id="resumeBtn" hidden data-i18n="resume">恢复提醒</button></div>',
     '    <p class="note" data-i18n="guide">参考《中国居民膳食指南（2022）》：成年男性每天饮水 1700ml、女性 1500ml。</p>',
     '    <p class="hint" id="hint"></p>',
     '  </section>',
@@ -887,7 +882,6 @@
   var miniCups = shadow.getElementById('miniCups')
   var miniRestore = shadow.getElementById('miniRestore')
   var miniGear = shadow.getElementById('miniGear')
-  var waterNote = shadow.getElementById('waterNote')
   var drinkCount = shadow.getElementById('drinkCount')
   var statWork = shadow.getElementById('statWork')
   var statWorkVal = shadow.getElementById('statWorkVal')
@@ -895,7 +889,6 @@
   var pc = shadow.getElementById('pc')
   var cup = shadow.getElementById('cup')
   var cupWater = shadow.getElementById('cupWater')
-  var testNow = shadow.getElementById('testNow')
   var resumeBtn = shadow.getElementById('resumeBtn')
 
   var fields = {
@@ -1026,7 +1019,6 @@
 
   // 面板里那句「每 60 分钟一杯」
   function paintWaterNote() {
-    waterNote.textContent = t('waterNote')
   }
 
   function waterLevel() {
@@ -1169,7 +1161,6 @@
     host.toggleAttribute('data-mini', on)
     miniBar.hidden = !on
     miniBtn.disabled = !state.settings.waterOn
-    testNow.disabled = on
     if (on) {
       hideCard()
       renderMini(Date.now())
@@ -2046,7 +2037,6 @@
   shadow.getElementById('pauseToday').addEventListener('click', requestPause)
 
   shadow.getElementById('panelClose').addEventListener('click', closePanel)
-  testNow.addEventListener('click', requestPreview)
   resumeBtn.addEventListener('click', requestResume)
   ;[menuBtn, miniGear].forEach(function (button) {
     button.addEventListener('click', function (event) {

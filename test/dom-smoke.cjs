@@ -45,8 +45,8 @@ async function main() {
   check('开机已持久化', store().pcOn === true)
 
   // 触发一次提醒
-  el('testNow').click()
-  check('立即测试进入站姿', mode() === 'stand')
+  window.__dshStandReminder.preview()
+  check('预览接口进入站姿', mode() === 'stand')
   check('提醒卡片显示', el('card').hidden === false)
   check('卡片只有标题和三个按钮', el('card').querySelector('h2').textContent === '站起来活动活动，喝点水' && el('card').querySelectorAll('.row.actions button').length === 3)
   el('ack').click()
@@ -120,7 +120,6 @@ async function main() {
   el('fVolume').value = '100'
   el('fVolume').dispatchEvent(new window.Event('input'))
   check('音量 100% 落盘并更新标签', store().settings.volume === 100 && el('fVolumeVal').textContent === '100%')
-  check('提示里写明固定蓄水节奏', /每 60 分钟蓄满一杯/.test(el('waterNote').textContent))
   // 关掉喝水提醒：水杯保持空
   el('fWaterOn').checked = false
   el('fWaterOn').dispatchEvent(new window.Event('change'))
@@ -257,13 +256,12 @@ async function main() {
   check('切到英文后卡片标题变英文', el('card').querySelector('h2').textContent === 'Time to stand up and drink some water')
   check('切到英文后角标变英文', ['Working', 'Away', 'Off'].indexOf(el('badge').textContent) >= 0)
   check('切到英文后面板标签变英文', el('fInterval').parentElement.querySelector('span').textContent === 'Remind every')
-  check('切到英文后喝水提示是英文', /One cup per hour/.test(el('waterNote').textContent))
   check('切到英文后按钮是英文', el('ack').textContent === 'I stood up!')
   check('语言选择写入存档', store().settings.lang === 'en')
 
   el('fLang').value = 'zh'
   el('fLang').dispatchEvent(new window.Event('change', { bubbles: true }))
-  check('切回中文后文案恢复', el('ack').textContent === '我站起来了！' && /每 60 分钟蓄满一杯/.test(el('waterNote').textContent))
+  check('切回中文后文案恢复', el('ack').textContent === '我站起来了！')
   el('fLang').value = 'auto'
   el('fLang').dispatchEvent(new window.Event('change', { bubbles: true }))
   check('切回跟随系统用中文', el('ack').textContent === '我站起来了！' && store().settings.lang === 'auto')

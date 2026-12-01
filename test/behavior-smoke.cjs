@@ -544,16 +544,14 @@ scenario('满杯被忽略十分钟后补响一声，每杯只补一次', ({ wind
   assert.equal(tones, 8) // 下一杯满杯重新响第一声
 })
 
-scenario('迷你模式禁用站立测试并持续蓄水', ({ api, el, advance }) => {
+scenario('迷你模式不触发站立预览并持续蓄水', ({ api, el, advance }) => {
   api.setMini(true)
-  assert.equal(el('testNow').disabled, true)
   api.preview()
   advance(30 * MINUTE)
   assert.equal(el('card').hidden, true)
   assert.ok(api.state.waterMs > 0)
   api.setMini(false)
   assert.equal(api.mode, 'sit')
-  assert.equal(el('testNow').disabled, false)
 })
 
 scenario('迷你模式关掉喝水提醒会恢复完整挂件', ({ api, host, el, change }) => {

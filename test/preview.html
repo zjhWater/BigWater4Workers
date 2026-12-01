@@ -42,7 +42,7 @@
   }
 
   document.getElementById('btnPc').onclick = function () { shadowEl('pc').dispatchEvent(new MouseEvent('click', { bubbles: true })) }
-  document.getElementById('btnStand').onclick = function () { shadowEl('testNow').click() }
+  document.getElementById('btnStand').onclick = function () { window.__dshStandReminder.preview() }
   document.getElementById('btnDrink').onclick = function () { shadowEl('cup').dispatchEvent(new MouseEvent('click', { bubbles: true })) }
   document.getElementById('btnPanel').onclick = function () { shadowEl('menuBtn').click() }
   document.getElementById('btnAway').onclick = function () {
@@ -77,7 +77,7 @@
     // 去掉参数再加载，避免反复写入
     location.replace(location.pathname + (preset && preset[1] === 'stand' ? '?stand' : ''))
   } else if (query.indexOf('stand') >= 0) {
-    setTimeout(function () { shadowEl('testNow').click() }, 200)
+    setTimeout(function () { window.__dshStandReminder.preview() }, 200)
   }
 </script>
 </body>
