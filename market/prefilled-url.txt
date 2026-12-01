@@ -3,4 +3,4 @@ https://github.com/polang233/dsh-plugin-index/issues/new?template=plugin-add.yml
 官方收录申请模板；打开链接不会自动提交。
 请先完成 market/dshopen-issue.md 的提交前检查，再把草稿四节填入模板。
 旧链接内嵌的说明与截图已过时，改用模板入口，避免 URL 内文案和草稿再次不一致。
-提交版本为 npm 1.1.0（2026-12-01 发布）；请在实际提交时填写对应公开版本。
+提交版本为 npm 1.1.2（2026-12-01 发布）；请在实际提交时填写对应公开版本。
