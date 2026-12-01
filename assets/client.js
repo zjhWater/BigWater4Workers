@@ -1,5 +1,5 @@
 // 前端：像素小人 + 久坐提醒状态机
-// 全部跑在浏览器里：不联网、不写文件、不碰会话数据、不消耗 token。
+// 提醒不碰会话或模型；存档通过本机宿主接口读写。
 // 样式挂在 Shadow DOM 里，和页面主题、其他挂件互不影响。
 (function () {
   'use strict'
@@ -11,20 +11,15 @@
   var STORAGE_KEY = 'dsh-stand-reminder:v1'
   // 端口每次启动都可能变，localStorage 不跨端口，所以配置和位置同步到宿主侧的 JSON 文件
   var STATE_URL = '/dsh-stand-reminder/state'
-  var RETRY_MS = 10 * 60 * 1000       // 卡片无人响应：10 分钟后再提醒
+  var RETRY_MS = 10 * 60 * 1000       // 无人响应 10 分钟后再催：站立卡片重试 / 满杯补响
   var SNOOZE_MS = 5 * 60 * 1000       // 点「5 分钟后再提醒」
   var AUTO_HIDE_MS = 60 * 1000        // 卡片 60 秒后自动收起
-  var EDGE_GUARD_MS = 10 * 60 * 1000  // 午休结束前 / 下班前 10 分钟不再触发
   var GRACE_MS = 5 * 60 * 1000        // 休眠/关页面错过太久就安静顺延，不补弹
   var TICK_MS = 15 * 1000
+  var CUP_MS = 60 * 60 * 1000         // 水杯固定节奏：一小时在座蓄满一杯
 
   var DEFAULTS = {
     interval: 30,
-    workStart: '09:00',
-    workEnd: '18:00',
-    lunch: true,
-    lunchStart: '12:00',
-    lunchEnd: '13:30',
     sound: true,
     volume: 70,        // 提示音量（0–100），映射到 0–0.9 的增益
     scale: 1,        // 在 --base（随窗口算出的基准尺寸）上再乘的倍数
@@ -33,7 +28,7 @@
     waterOn: true,
     waterGoal: 8,        // 每天目标杯数（默认 8，可改）
     showWork: true,
-    mini: false,         // 最小化到输入框底部的杯排
+    mini: false,         // 收起到输入框底部的杯排（仅当前会话，不落盘）
     lang: 'auto'         // 界面语言：auto = 跟随 Harness/浏览器语言，另可强制 zh / en
   }
 
@@ -48,16 +43,14 @@
       statWork: '今日工作',
       interval: '提醒间隔',
       unitMinute: '分钟',
-      workHours: '工作时段',
-      lunch: '午休',
       sound: '提示音',
       volume: '提示音量',
       waterOn: '喝水提醒',
       unitCup: '杯',
       workRecord: '工作记录',
-      workRecordAuto: '自动累计开机时长',
+      workRecordAuto: '累计开机且在座的时长',
       size: '画面大小',
-      fontSize: '时间字号',
+      fontSize: '角标字号',
       testNow: '立即测试',
       resume: '恢复提醒',
       guide: '参考《中国居民膳食指南（2022）》：成年男性每天饮水 1700ml、女性 1500ml。',
@@ -71,7 +64,6 @@
       pcLabel: '开机关机',
       chairLabel: '回来工作',
       cupLabel: '喝一杯',
-      badgeLabel: '下次提醒',
       miniExpand: '展开挂件',
       badgeWork: '工作',
       badgeLeave: '离开',
@@ -79,17 +71,16 @@
       titleAway: '离开中 · 点椅子回来',
       titleOffWork: '今天已收工 · 点电脑重新开机',
       titleOff: '点一下显示器开始今天的工作',
-      titlePaused: function (c) { return '今天不再提醒，' + c + ' 恢复' },
-      titleRest: function (c) { return '不在工作时段，' + (c ? '下次提醒 ' + c : '时段内才会提醒') },
+      titlePaused: '今天不再提醒 · 收工或跨天后恢复',
       titleNext: function (c) { return '下次提醒 ' + c + ' · 点小人离开，点电脑关机' },
       titleIdle: '点小人离开 · 点电脑关机',
       hintAway: '已离开电脑，点椅子回来继续工作',
       hintOffWork: '今天已收工，点电脑可以重新开机',
       hintOff: '点一下画面里的显示器，开始今天的工作',
-      hintPaused: function (c) { return '已暂停，' + c + ' 自动恢复' },
-      hintRest: '当前不在工作时段，时段内才会提醒',
+      hintPaused: '已暂停到今天结束，可点「恢复提醒」提前恢复',
       hintNext: function (c) { return '下次提醒 ' + c },
-      waterNote: function (n) { return '约 ' + n + ' 分钟一杯（人在电脑前就蓄水）' },
+      titleWater: function (d, g) { return ' · 水 ' + d + '/' + g + ' 杯' },
+      waterNote: '每 60 分钟蓄满一杯（人在电脑前就蓄水）',
       durHM: function (h, m) { return h + ' 小时 ' + m + ' 分' },
       durMin: function (m) { return m + ' 分钟' },
       cupN: function (i) { return '第 ' + i + ' 杯水' }
@@ -102,16 +93,14 @@
       statWork: 'Worked',
       interval: 'Remind every',
       unitMinute: 'min',
-      workHours: 'Work hours',
-      lunch: 'Lunch',
       sound: 'Sound',
       volume: 'Volume',
       waterOn: 'Water',
       unitCup: 'cups',
       workRecord: 'Work log',
-      workRecordAuto: 'time at the desk',
+      workRecordAuto: 'desk time since boot',
       size: 'Size',
-      fontSize: 'Clock size',
+      fontSize: 'Badge size',
       testNow: 'Test now',
       resume: 'Resume',
       guide: 'Reference: Chinese Dietary Guidelines (2022) — 1700 ml a day for adult men, 1500 ml for adult women.',
@@ -125,7 +114,6 @@
       pcLabel: 'Power',
       chairLabel: 'Back to work',
       cupLabel: 'Drink a cup',
-      badgeLabel: 'Next',
       miniExpand: 'Expand widget',
       badgeWork: 'Working',
       badgeLeave: 'Away',
@@ -133,17 +121,16 @@
       titleAway: 'Away — click the chair to come back',
       titleOffWork: 'Done for today — click the monitor to start again',
       titleOff: 'Click the monitor to start your day',
-      titlePaused: function (c) { return 'Paused until ' + c },
-      titleRest: function (c) { return (c ? 'Outside work hours — next reminder ' + c : 'Outside work hours') },
+      titlePaused: 'No reminders today · resumes after shutdown or tomorrow',
       titleNext: function (c) { return 'Next reminder ' + c + ' · click the worker to leave, the monitor to shut down' },
       titleIdle: 'Click the worker to leave · click the monitor to shut down',
       hintAway: 'Away from the desk — click the chair to come back',
       hintOffWork: 'Done for today — click the monitor to start again',
       hintOff: 'Click the monitor in the scene to start your day',
-      hintPaused: function (c) { return 'Paused, resumes at ' + c },
-      hintRest: 'Outside work hours — reminders only run inside them',
+      hintPaused: 'Paused until end of day — Resume restores it earlier',
       hintNext: function (c) { return 'Next reminder ' + c },
-      waterNote: function (n) { return 'About one cup every ' + n + ' min while you are at the desk' },
+      titleWater: function (d, g) { return ' · water ' + d + '/' + g },
+      waterNote: 'One cup per hour of desk time',
       durHM: function (h, m) { return h + 'h ' + m + 'm' },
       durMin: function (m) { return m + ' min' },
       cupN: function (i) { return 'Cup ' + i }
@@ -173,6 +160,7 @@
     drinks: 0,         // 今天已喝几杯
     fullSince: null,   // 当前杯蓄满的时刻（满了之后开始变大）
     chimeCup: -1,      // 已经为哪一杯响过提示音
+    fullRetried: false, // 满杯被忽略 10 分钟后的补响是否已发
     workedMs: 0,
     dayKey: '',
     // 位置用锚点保存：h='left'/'right' 贴边（hOff 为离边距离），h=null 用 left 自由摆放；
@@ -184,80 +172,172 @@
 
   // ---------- 持久化 ----------
 
+  function restore(saved) {
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return
+    if (saved.settings && typeof saved.settings === 'object') {
+      Object.keys(DEFAULTS).forEach(function (key) {
+        if (key === 'mini') return // 杯排形态只活在当前会话，重开一律回到小人
+        if (typeof saved.settings[key] === typeof DEFAULTS[key]) state.settings[key] = saved.settings[key]
+      })
+      if (saved.settings.sizeVer !== 2 && saved.settings.scale !== undefined) state.settings.scale = 1
+    }
+    ;['nextDueAt', 'pausedUntil', 'fullSince'].forEach(function (key) {
+      if (saved[key] === null || Number.isFinite(saved[key])) state[key] = saved[key]
+    })
+    ;['waterMs', 'drinks', 'workedMs', 'chimeCup'].forEach(function (key) {
+      if (Number.isFinite(saved[key])) state[key] = key === 'chimeCup' ? saved[key] : Math.max(0, saved[key])
+    })
+    ;['away', 'pcOn', 'offWork', 'fullRetried'].forEach(function (key) {
+      if (typeof saved[key] === 'boolean') state[key] = saved[key]
+    })
+    if (typeof saved.dayKey === 'string') state.dayKey = saved.dayKey
+    var mp = saved.miniPos
+    if (mp === null) state.miniPos = null
+    else if (mp && Number.isFinite(mp.left) && Number.isFinite(mp.top)) state.miniPos = { left: mp.left, top: mp.top }
+    var p = saved.pos
+    if (p && typeof p === 'object') {
+      if (Number.isFinite(p.hOff) || p.h === null) {
+        state.pos = {
+          h: p.h === 'left' || p.h === 'right' ? p.h : null,
+          hOff: Number.isFinite(p.hOff) ? p.hOff : 28,
+          v: p.v === 'top' ? 'top' : 'bottom',
+          vOff: Number.isFinite(p.vOff) ? p.vOff : 300,
+          left: Number.isFinite(p.left) ? p.left : 0,
+          flip: !!p.flip
+        }
+      } else if (Number.isFinite(p.right) && Number.isFinite(p.bottom)) {
+        state.pos = { h: 'right', hOff: p.right, v: 'bottom', vOff: p.bottom, left: 0, flip: false }
+      }
+    }
+  }
+
   function load() {
     try {
-      var raw = localStorage.getItem(STORAGE_KEY)
-      if (!raw) return
-      var saved = JSON.parse(raw)
-      if (!saved || typeof saved !== 'object') return
-      if (saved.settings && typeof saved.settings === 'object') {
-        Object.keys(DEFAULTS).forEach(function (key) {
-          var value = saved.settings[key]
-          if (typeof value === typeof DEFAULTS[key]) {
-            state.settings[key] = value
-          }
-        })
-      }
-      // 旧的固定 140px 方案下存的 scale 没有意义，直接回到 100%
-      if (saved.settings && saved.settings.sizeVer !== 2) state.settings.scale = 1
-      if (typeof saved.nextDueAt === 'number') state.nextDueAt = saved.nextDueAt
-      if (typeof saved.pausedUntil === 'number') state.pausedUntil = saved.pausedUntil
-      if (typeof saved.away === 'boolean') state.away = saved.away
-      if (typeof saved.pcOn === 'boolean') state.pcOn = saved.pcOn
-      if (typeof saved.offWork === 'boolean') state.offWork = saved.offWork
-      if (typeof saved.waterMs === 'number') state.waterMs = saved.waterMs
-      if (typeof saved.drinks === 'number') state.drinks = Math.max(0, saved.drinks)
-    if (typeof saved.fullSince === 'number') state.fullSince = saved.fullSince
-    if (typeof saved.chimeCup === 'number') state.chimeCup = saved.chimeCup
-      if (typeof saved.workedMs === 'number') state.workedMs = saved.workedMs
-      if (typeof saved.dayKey === 'string') state.dayKey = saved.dayKey
-      if (saved.miniPos && typeof saved.miniPos.left === 'number' && typeof saved.miniPos.top === 'number') state.miniPos = { left: saved.miniPos.left, top: saved.miniPos.top }
-      if (saved.pos && typeof saved.pos === 'object') {
-        var p = saved.pos
-        if (typeof p.hOff === 'number' || p.h === null) {
-          state.pos = {
-            h: p.h === 'left' || p.h === 'right' ? p.h : null,
-            hOff: typeof p.hOff === 'number' ? p.hOff : 28,
-            v: p.v === 'top' ? 'top' : 'bottom',
-            vOff: typeof p.vOff === 'number' ? p.vOff : 300,
-            left: typeof p.left === 'number' ? p.left : 0,
-            flip: !!p.flip
-          }
-        } else if (typeof p.right === 'number' && typeof p.bottom === 'number') {
-          // 旧版本存的是 { right, bottom }，换算成右/底锚点
-          state.pos = { h: 'right', hOff: p.right, v: 'bottom', vOff: p.bottom, left: 0, flip: false }
-        }
-      }
+      var saved = JSON.parse(localStorage.getItem(STORAGE_KEY))
+      restore(saved)
+      if (saved && saved.hostHydrated !== true) adoptPendingHydration(saved)
+      if (saved && Number.isFinite(saved.rev)) revision = saved.rev
+      initialRevision = revision
+      if (saved && Number.isFinite(saved.timingAt)) lastTick = saved.timingAt
+      return saved
     } catch (err) {}
   }
 
   // ---------- 跨启动持久化（宿主侧 JSON） ----------
 
+  var INSTANCE_ID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
+  var COMMAND_KEY = STORAGE_KEY + ':commands'
+  var OWNER_KEY = STORAGE_KEY + ':owner'
+  var PRESENCE_KEY = STORAGE_KEY + ':presence'
+  var TIMER_LOCK = STORAGE_KEY + ':timer'
   var pushTimer = null
-  var sipTimer = null       // 举杯动画的收尾定时器
   var hydrating = false   // hydrate 期间不要用「当前屏幕位置」反推存档坐标
-  var hydrated = false    // 拉完存档（或确认没有）之后才允许回写，避免默认位置覆盖存档
+  var hydrated = false    // 成功读到并验证存档，或确认 204 不存在后才允许宿主回写
+  var hydrateFailed = false
+  var hydrateTimer = null
+  var hydratePending = false
+  var sharedHostSnapshot = false
+  var initialRevision = 0
+  var revision = 0
+  var lastHostPush = 0
+  var dirtySettings = {}
+  var dirtyPos = false
+  var dirtyDay = {}
+  var localDayReset = false
+  var hydrateBase = null
+  var hydrateBaseAt = 0
 
-  // 真正发请求；keepalive 让关闭页面前的最后一笔也能发出去
-  function flushState() {
-    try {
-      var payload = JSON.stringify({
-        settings: state.settings,
-        pos: state.pos,
-        miniPos: state.miniPos,
-        // 当天的进度也跟着走：换端口/重启不该把喝了多少杯、坐了多久清掉
+  function markSettings() {
+    Array.prototype.forEach.call(arguments, function (key) { dirtySettings[key] = true })
+  }
+
+  function markDay() {
+    Array.prototype.forEach.call(arguments, function (key) { dirtyDay[key] = true })
+  }
+
+  function hydrationBaseState() {
+    return {
+      day: {
+        dayKey: state.dayKey,
+        workedMs: state.workedMs,
+        waterMs: state.waterMs
+      }
+    }
+  }
+
+  function validHydrationBase(base) {
+    return !!base && typeof base === 'object' && base.day &&
+      typeof base.day.dayKey === 'string' && Number.isFinite(base.at) &&
+      Number.isFinite(base.day.workedMs) && base.day.workedMs >= 0 &&
+      Number.isFinite(base.day.waterMs) && base.day.waterMs >= 0
+  }
+
+  function pendingHydration() {
+    if (hydrated || sharedHostSnapshot || !hydrateBase) return null
+    return {
+      dayKey: state.dayKey,
+      base: Object.assign({}, hydrateBase, { at: hydrateBaseAt }),
+      settings: Object.assign({}, dirtySettings),
+      pos: dirtyPos,
+      day: Object.assign({}, dirtyDay),
+      dayReset: localDayReset
+    }
+  }
+
+  function adoptPendingHydration(saved) {
+    var pending = saved && saved.pendingHydrate
+    if (!pending || typeof pending !== 'object' || Array.isArray(pending)) return
+    if (pending.dayKey !== state.dayKey || pending.dayKey !== dayKeyOf(Date.now())) return
+    if (validHydrationBase(pending.base) &&
+        (!hydrateBase || !Number.isFinite(hydrateBaseAt) || pending.base.at < hydrateBaseAt)) {
+      hydrateBase = {
         day: {
-          dayKey: state.dayKey,
-          drinks: state.drinks,
-          waterMs: state.waterMs,
-          workedMs: state.workedMs,
-          fullSince: state.fullSince
+          dayKey: pending.base.day.dayKey,
+          workedMs: pending.base.day.workedMs,
+          waterMs: pending.base.day.waterMs
         }
+      }
+      hydrateBaseAt = pending.base.at
+    }
+    if (pending.settings && typeof pending.settings === 'object' && !Array.isArray(pending.settings)) {
+      Object.keys(pending.settings).forEach(function (key) {
+        if (pending.settings[key] === true) dirtySettings[key] = true
       })
+    }
+    if (pending.pos === true) dirtyPos = true
+    if (pending.day && typeof pending.day === 'object' && !Array.isArray(pending.day)) {
+      Object.keys(pending.day).forEach(function (key) {
+        if (pending.day[key] === true) dirtyDay[key] = true
+      })
+    }
+    if (pending.dayReset === true) localDayReset = true
+  }
+
+  function hostState() {
+    var settings = Object.assign({}, state.settings)
+    delete settings.mini
+    return {
+      settings: settings,
+      pos: Object.assign({}, state.pos),
+      miniPos: state.miniPos && Object.assign({}, state.miniPos),
+      day: {
+        dayKey: state.dayKey,
+        drinks: state.drinks,
+        waterMs: state.waterMs,
+        workedMs: state.workedMs,
+        fullSince: state.fullSince
+      }
+    }
+  }
+
+  function flushState() {
+    if (!hydrated || !timerLeader) return
+    lastHostPush = Date.now()
+    try {
       fetch(STATE_URL, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: payload,
+        body: JSON.stringify(hostState()),
         keepalive: true
       }).catch(function () {})
     } catch (err) {}
@@ -271,125 +351,140 @@
     }, 400)
   }
 
-  function mergeRemote(data) {
-    if (!data || typeof data !== 'object') return false
-    var s = data.settings
-    if (s && typeof s === 'object') {
-      Object.keys(DEFAULTS).forEach(function (key) {
-        if (typeof s[key] === typeof DEFAULTS[key]) state.settings[key] = s[key]
+  function save(forceHost) {
+    try {
+      revision++
+      var snapshot = Object.assign({}, state, {
+        settings: Object.assign({}, state.settings),
+        rev: revision,
+        updatedAt: Date.now(),
+        timingAt: Date.now(),
+        hostHydrated: hydrated
       })
-    }
-    var mp = data.miniPos
-    if (mp && typeof mp === 'object' && typeof mp.left === 'number' && typeof mp.top === 'number') {
-      state.miniPos = { left: mp.left, top: mp.top }
-    }
-    var d = data.day
-    if (d && d.dayKey === dayKeyOf(Date.now())) {
-      state.dayKey = d.dayKey
-      if (typeof d.drinks === 'number') state.drinks = d.drinks
-      if (typeof d.waterMs === 'number') state.waterMs = d.waterMs
-      if (typeof d.workedMs === 'number') state.workedMs = d.workedMs
-      state.fullSince = typeof d.fullSince === 'number' ? d.fullSince : null
-    }
-    var p = data.pos
-    if (p && typeof p === 'object' && (typeof p.hOff === 'number' || p.h === null)) {
-      state.pos = {
-        h: p.h === 'left' || p.h === 'right' ? p.h : null,
-        hOff: typeof p.hOff === 'number' ? p.hOff : 28,
-        v: p.v === 'top' ? 'top' : 'bottom',
-        vOff: typeof p.vOff === 'number' ? p.vOff : 300,
-        left: typeof p.left === 'number' ? p.left : 0,
-        flip: !!p.flip
+      delete snapshot.settings.mini
+      if (!hydrated && !sharedHostSnapshot) {
+        var pending = pendingHydration()
+        if (pending) snapshot.pendingHydrate = pending
       }
-      return true
-    }
-    return true
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
+    } catch (err) {}
+    if (timerLeader && hydrated && (forceHost !== false || Date.now() - lastHostPush >= 60000)) pushState()
   }
 
-  // 页面加载后拉一次：远端有值就以远端为准（跨端口/跨重启保持一致）
-  function hydrate(attempt) {
+  function validRemote(data) {
+    return !!data && typeof data === 'object' && !Array.isArray(data) &&
+      data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) &&
+      data.pos && typeof data.pos === 'object' && !Array.isArray(data.pos) &&
+      data.day && typeof data.day === 'object' && !Array.isArray(data.day) &&
+      typeof data.day.dayKey === 'string' &&
+      ['workedMs', 'waterMs', 'drinks'].every(function (key) {
+        return Number.isFinite(data.day[key]) && data.day[key] >= 0
+      })
+  }
+
+  function mergeRemote(data, initial) {
+    if (data === null) {
+      state.dayKey = dayKeyOf(Date.now())
+      return
+    }
+    if (!validRemote(data)) throw new Error('invalid state')
+    var current = hostState()
+    var saved = { settings: {} }
+    Object.keys(DEFAULTS).forEach(function (key) {
+      if (!dirtySettings[key]) saved.settings[key] = data.settings[key]
+    })
+    if (!dirtyPos) {
+      saved.pos = data.pos
+      saved.miniPos = data.miniPos
+    }
+    if (data.day.dayKey === dayKeyOf(Date.now()) && current.day.dayKey === initial.day.dayKey) {
+      var workedDelta = Math.max(0, current.day.workedMs - initial.day.workedMs)
+      saved.dayKey = data.day.dayKey
+      saved.workedMs = Math.max(0, data.day.workedMs) + workedDelta
+      if (dirtyDay.workedMs) saved.workedMs = current.day.workedMs
+      saved.drinks = dirtyDay.drinks ? current.day.drinks : data.day.drinks
+      if (!dirtyDay.waterMs && !dirtyDay.drinks) {
+        saved.waterMs = Math.max(0, data.day.waterMs) +
+          Math.max(0, current.day.waterMs - initial.day.waterMs)
+      } else {
+        saved.waterMs = current.day.waterMs
+      }
+      saved.fullSince = dirtyDay.waterMs || dirtyDay.drinks
+        ? current.day.fullSince
+        : (data.day.fullSince !== null && data.day.fullSince !== undefined ? data.day.fullSince : current.day.fullSince)
+    }
+    restore(saved)
+    if (localDayReset) {
+      state.pcOn = false
+      state.away = false
+      state.offWork = false
+      state.nextDueAt = null
+      state.pausedUntil = null
+    }
+  }
+
+  function hydrate(attempt, initial, initialAt) {
     attempt = attempt || 0
+    initial = initial || hostState()
+    initialAt = initialAt || lastTick
+    hydratePending = true
     try {
       fetch(STATE_URL, { cache: 'no-store' }).then(function (res) {
-        // 204 = 还没存过，正常；其它非 200 当成「宿主路由还没就绪」，退避重试
         if (res.status === 204) return null
         if (res.status !== 200) throw new Error('state ' + res.status)
         return res.json()
       }).then(function (data) {
-        hydrated = true
-        if (!data || !mergeRemote(data)) return
-        // 先按存档摆好位置再改尺寸：否则 applyScale 会用默认位置反推 left，位置就漂了
-        hydrating = true
-        applyFont()
-        applyPos()
-        applyScale()
-        applyPos()
-        hydrating = false
-        applyLang()
-        fillForm()
-        paintCup()
-        renderStats()
-        syncPc()
-        renderBadge(Date.now())
-        // 存档说上次是迷你形态：把 DOM 切过去（否则会停在完整挂件，看着像位置被重置）
-        if (miniOn()) {
-          host.setAttribute('data-mini', '')
-          miniBar.hidden = false
-          ensureCups(cupsPerDay())
-        } else {
-          host.removeAttribute('data-mini')
-          miniBar.hidden = true
+        hydratePending = false
+        if (data !== null && !validRemote(data)) throw new Error('invalid state')
+        if (timerLeader && !sharedHostSnapshot) mergeRemote(data, hydrateBase || initial)
+        if (data === null || timerLeader || sharedHostSnapshot) {
+          hydrated = true
+          hydrateFailed = false
+          lastTick = Date.now()
+          syncView()
+          if (timerLeader) save()
         }
-        positionMiniBar()
-        renderMini(Date.now())
       }).catch(function () {
-        if (attempt < 3) { setTimeout(function () { hydrate(attempt + 1) }, 500 * (attempt + 1)); return }
-        hydrated = true
+        hydratePending = false
+        if (attempt < 3) { setTimeout(function () { hydrate(attempt + 1, initial, initialAt) }, 500 * (attempt + 1)); return }
+        hydrated = false
+        hydrateFailed = true
+        scheduleHydrate(initial, initialAt)
       })
-    } catch (err) { hydrated = true }
+    } catch (err) {
+      hydratePending = false
+      hydrated = false
+      hydrateFailed = true
+      scheduleHydrate(initial, initialAt)
+    }
   }
 
-  function save() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        settings: state.settings,
-        nextDueAt: state.nextDueAt,
-        pausedUntil: state.pausedUntil,
-        away: state.away,
-        pcOn: state.pcOn,
-        offWork: state.offWork,
-        waterMs: state.waterMs,
-        drinks: state.drinks,
-        fullSince: state.fullSince,
-        chimeCup: state.chimeCup,
-        workedMs: state.workedMs,
-        dayKey: state.dayKey,
-        pos: state.pos,
-        miniPos: state.miniPos
-      }))
-      if (hydrated) pushState() // 同步到宿主侧 JSON，跨端口/跨重启
-    } catch (err) {}
+  function scheduleHydrate(initial, initialAt) {
+    if (hydrateTimer) clearTimeout(hydrateTimer)
+    hydrateTimer = setTimeout(function () {
+      hydrateTimer = null
+      hydrate(0, initial, initialAt)
+    }, 30000)
+  }
+
+  function syncView() {
+    hydrating = true
+    syncMini()
+    applyFont()
+    applyScale()
+    hydrating = false
+    applyLang()
+    fillForm()
+    tick()
   }
 
   // ---------- 时间计算 ----------
-
-  function toMin(hhmm, fallback) {
-    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''))
-    if (!m) return fallback
-    var value = Number(m[1]) * 60 + Number(m[2])
-    return value >= 0 && value <= 1439 ? value : fallback
-  }
 
   function clampInt(value, min, max, fallback) {
     var n = Number(value)
     if (!isFinite(n)) return fallback
     n = Math.round(n)
     return Math.min(max, Math.max(min, n))
-  }
-
-  function minutesOfDay(ts) {
-    var d = new Date(ts)
-    return d.getHours() * 60 + d.getMinutes()
   }
 
   function startOfDay(ts) {
@@ -407,52 +502,6 @@
 
   function intervalMin() {
     return clampInt(state.settings.interval, 5, 180, 30)
-  }
-
-  function windowRange() {
-    return {
-      ws: toMin(state.settings.workStart, 540),
-      we: toMin(state.settings.workEnd, 1080),
-      ls: toMin(state.settings.lunchStart, 720),
-      le: toMin(state.settings.lunchEnd, 810)
-    }
-  }
-
-  function inWorkWindow(ts) {
-    var w = windowRange()
-    var m = minutesOfDay(ts)
-    if (m < w.ws || m >= w.we) return false
-    if (state.settings.lunch && m >= w.ls && m < w.le) return false
-    return true
-  }
-
-
-
-  // 下班前 10 分钟不再触发（避免刚站起来就到点下班）
-  function isNearWindowEnd(ts) {
-    var w = windowRange()
-    return minutesOfDay(ts) >= w.we - EDGE_GUARD_MS / 60000
-  }
-
-  // 把「该提醒的时刻」挪到下一个合法位置：跳过午休、跳过非工作时段、跳下班前 10 分钟
-  function adjustDue(ts) {
-    var w = windowRange()
-    var guard = EDGE_GUARD_MS / 60000
-    for (var i = 0; i < 6; i++) {
-      var day = startOfDay(ts)
-      var m = minutesOfDay(ts)
-      if (m < w.ws) { ts = day + (w.ws + intervalMin()) * 60000; continue }
-      if (state.settings.lunch && m >= w.ls && m < w.le) { ts = day + (w.le + intervalMin()) * 60000; continue }
-      if (m >= w.we - guard) { ts = startOfDay(day + 86400000) + (w.ws + intervalMin()) * 60000; continue }
-      return ts
-    }
-    return ts
-  }
-
-  function nextWorkStart(ts) {
-    var ws = toMin(state.settings.workStart, 540)
-    if (minutesOfDay(ts) < ws) return startOfDay(ts) + ws * 60000
-    return startOfDay(ts + 86400000) + ws * 60000
   }
 
   // ---------- 提示音 ----------
@@ -504,17 +553,17 @@
     ':host{all:initial;display:block;position:fixed;z-index:2147481500;right:28px;bottom:300px;--scale:1;--ui:32px;--base:clamp(160px,min(100vw,100vh) * .26,320px);',
     'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;',
     'font-size:15px;line-height:1.5;color:#1f2430;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}',
-    // 只有小人参与布局；卡片、面板绝对定位，开关时不会改变挂件盒子大小，位置就不会漂移
+    // 只有小人参与布局；卡片、面板固定定位，开关时不会改变挂件盒子大小，位置就不会漂移
     '.stack{position:relative;display:flex;flex-direction:column;align-items:flex-end}',
     // 缩放只作用在舞台（像素场景）上；卡片、面板、角标都是固定尺寸
     '.stage{display:block;line-height:0;transform-origin:center bottom;transition:transform .25s ease}',
     ':host([data-flip]) .stage{transform:scaleX(-1)}',
-    // 三维画布不接收指针：拖动/点击仍然交给挂件本身，相机保持固定
     '[hidden]{display:none!important}',
-    '.card,.panel{position:absolute;right:0;bottom:calc(100% + 10px);width:340px;box-sizing:border-box;background:#fff;',
+    '.card,.panel{position:fixed;right:auto;bottom:auto;width:340px;max-width:calc(100vw - 20px);box-sizing:border-box;background:#fff;',
     'border:1px solid #e6e8f0;border-radius:14px;font-family:var(--hfont,inherit);font-size:var(--hsize,14px);',
-    'line-height:1.6;box-shadow:0 10px 30px rgba(24,32,55,.14),0 2px 6px rgba(24,32,55,.06);padding:14px 16px 12px}',
-    '.panel{max-height:calc(100vh - 32px);overflow:auto}',
+    'line-height:1.6;box-shadow:0 10px 30px rgba(24,32,55,.14),0 2px 6px rgba(24,32,55,.06);padding:14px 16px 12px;overflow:auto;overflow-wrap:anywhere}',
+    '.card{max-height:calc(100vh - 20px)}',
+    '.panel{max-height:calc(100vh - 20px)}',
     '@keyframes cardIn{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}',
     '.card.show{animation:cardIn .18s ease-out}',
     '.card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}',
@@ -524,17 +573,14 @@
     'h2{font-size:calc(var(--hsize,14px) * 1.2);margin:2px 0 4px;font-weight:600;letter-spacing:.02em}',
     'p{margin:0;color:#5b6478}',
     '.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}',
-    '.row.actions{gap:7px;margin-top:14px;flex-wrap:nowrap}',
-    '.row.actions button{flex:1 1 0;min-width:0;padding:9px 4px;font-size:calc(var(--hsize,14px) * .95);white-space:nowrap}',
+    '.row.actions{gap:7px;margin-top:14px;flex-wrap:wrap}',
+    '.row.actions button{flex:1 1 110px;min-width:0;padding:9px 4px;font-size:calc(var(--hsize,14px) * .95);white-space:normal;overflow-wrap:anywhere}',
     'button{font:inherit;cursor:pointer;border-radius:9px;padding:8px 13px;border:1px solid transparent;',
     'transition:background .12s ease}',
     '.primary{background:#4f7fe0;color:#fff;font-weight:600}',
     '.primary:hover{background:#446fca}',
     '.ghost{background:#f5f7fb;color:#3d475b;border-color:#e3e7f0}',
     '.ghost:hover{background:#eceff7}',
-    '.links{gap:14px;margin-top:8px}',
-    '.link{border:0;background:transparent;color:#7b8496;padding:2px 0;font-size:calc(var(--hsize,14px) * .93)}',
-    '.link:hover{color:#4f7fe0}',
     '.field{display:flex;align-items:center;gap:8px;margin:8px 0;color:#4b5563;font-size:calc(var(--hsize,14px) * .93)}',
     '.field>span{width:66px;flex:none;color:#7b8496}',
     ':host([lang="en"]) .field>span{width:88px}',
@@ -542,7 +588,6 @@
     '.field b{color:#b6bdcb;font-weight:400}',
     '.field em{font-style:normal;color:#98a2b3;font-size:calc(var(--hsize,14px) * .86)}',
     '.field input[type=number]{width:60px}',
-    '.field input[type=time]{width:88px}',
     '.field input[type=range]{width:100px;accent-color:#4f7fe0}',
     '.field input,.field select{padding:3px 6px;border:1px solid #e3e7f0;border-radius:7px;font:inherit;font-size:inherit;background:#fbfcfe;color:#1f2430}',
     '.field select{padding-right:2px;cursor:pointer}',
@@ -567,19 +612,17 @@
     // 最小化按钮：样式与设置按钮一致，压在它左边
     '.menu.mini{right:32px}',
     // 迷你模式：挂件整体让位，只剩输入框底部的杯排
-    ':host([data-mini]) .pet,:host([data-mini]) .chips,:host([data-mini]) .menu{display:none}',
-    // 输入框底部的杯排（fixed 覆盖层，本身不吃鼠标事件，只有杯子吃）
+    ':host([data-mini]) .pet,:host([data-mini]) .menu{display:none}',
+    // 杯排间隙也接收指针事件，便于拖动整排。
     '.minibar{position:fixed;right:14px;bottom:14px;display:flex;align-items:flex-end;gap:6px;pointer-events:auto;cursor:grab;',
     'user-select:none;-webkit-user-select:none;z-index:2147483000}',
-    '.minibar[hidden]{display:none}',
     '.minibar.dragging{cursor:grabbing}',
     '.minicup{pointer-events:auto;width:22px;height:26px;padding:0;border:0;background:none;cursor:pointer;',
     'transform-origin:50% 100%;transition:opacity .3s ease}',
     '.minicup svg{display:block;width:100%;height:100%;overflow:visible}',
     '.minicups{display:flex;align-items:flex-end;gap:6px}',
-    '.minicup .mwater{transform-box:fill-box;transform-origin:center bottom;transition:transform .6s linear}',
+    '.minicup .mwater{fill:#4aa3e0;transform-box:fill-box;transform-origin:center bottom;transition:transform .6s linear}',
     '.minicup .mglass{fill:#e8f5fd;stroke:#b9c3d6;stroke-width:1.1}',
-    '.minicup .mwater{fill:#4aa3e0}',
     '.minicup.empty .mglass{fill:#dde3ee;stroke:#c3cbdb}',
     '.minicup.empty .mwater{opacity:0}',
     '.minicup.done{opacity:.22}',
@@ -595,16 +638,12 @@
     '.miniico.plus{font-size:16px;line-height:26px;display:block;text-align:center;font-weight:400}',
     // 角标 + 喝水小卡片
     '.chips{display:flex;align-items:baseline;justify-content:center;gap:7px}',
-    '.blabel{font-style:normal;font-size:var(--ui);line-height:1.3;color:#8b93a7;white-space:nowrap}',
-    '.blabel[hidden]{display:none}',
     '.drinkcount{font-variant-numeric:tabular-nums;min-width:1.1em;text-align:right;color:#4f7fe0;font-weight:600}',
     '.badge{font-size:var(--ui);line-height:1.3;letter-spacing:.04em;color:#5b6478;',
     'font-variant-numeric:tabular-nums}',
     '.stat{display:flex;justify-content:space-between;gap:10px;padding:8px 10px;margin-bottom:6px;border-radius:9px;',
     'background:#f6f8fc;color:#3d475b;font-size:calc(var(--hsize,14px) * .92)}',
     '.stat b{font-weight:600;font-variant-numeric:tabular-nums}',
-    '.stat .bar{height:5px;border-radius:3px;background:#e3e8f2;margin-top:5px;overflow:hidden}',
-    '.stat .bar i{display:block;height:100%;border-radius:3px;background:#4f7fe0}',
     '.note{margin:6px 0 2px;font-size:calc(var(--hsize,14px) * .82);line-height:1.5;color:#98a2b3}',
     'svg.scene{width:calc(var(--base) * var(--scale));height:calc(var(--base) * 109 / 140 * var(--scale));display:block;image-rendering:pixelated;shape-rendering:crispEdges;overflow:hidden}',
     '.power path{shape-rendering:geometricPrecision}',
@@ -627,7 +666,7 @@
     ':host([data-mode="stand"]) .pose-sit{display:none}',
     ':host([data-mode="stand"]) .pose-stand{display:inline}',
     ':host([data-mode="stand"]) .code{opacity:.12}',
-    ':host([data-mode="leaving"]) .pose-sit,:host([data-mode="away"]) .pose-sit{display:none}',
+    ':host([data-mode="leaving"]) .pose-sit,:host([data-mode="away"]) .pose-sit,:host([data-mode="returning"]) .pose-sit{display:none}',
     // 翘腿 = 收工（含未开机、今天不再提醒）；敲键盘 = 工作中；空椅子 = 离开
     ':host([data-mode="off"]) .pose-sit,:host([data-mode="boot"]) .pose-sit,:host([data-mode="paused"]) .pose-sit{display:none}',
     ':host([data-mode="off"]) .pose-legsup,:host([data-mode="boot"]) .pose-legsup,:host([data-mode="paused"]) .pose-legsup{display:inline}',
@@ -641,23 +680,19 @@
     ':host([data-mode="off"]) .pet{opacity:.55}',
     '.bob{animation:bob 2.6s steps(1,end) infinite}',
     '@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(1px)}}',
-    '.hand-a{animation:handA .44s steps(1,end) infinite}',
-    '.hand-b{animation:handB .44s steps(1,end) infinite}',
-    '@keyframes handA{0%,49%{opacity:1}50%,100%{opacity:0}}',
-    '@keyframes handB{0%,49%{opacity:0}50%,100%{opacity:1}}',
-    '.leg-a{animation:stepA .46s steps(1,end) infinite}',
-    '.leg-b{animation:stepB .46s steps(1,end) infinite}',
-    '@keyframes stepA{0%,49%{opacity:1}50%,100%{opacity:0}}',
-    '@keyframes stepB{0%,49%{opacity:0}50%,100%{opacity:1}}',
+    '.hand-a{animation:blinkA .44s steps(1,end) infinite}',
+    '.hand-b{animation:blinkB .44s steps(1,end) infinite}',
+    '.leg-a{animation:blinkA .46s steps(1,end) infinite}',
+    '.leg-b{animation:blinkB .46s steps(1,end) infinite}',
+    '@keyframes blinkA{0%,49%{opacity:1}50%,100%{opacity:0}}',
+    '@keyframes blinkB{0%,49%{opacity:0}50%,100%{opacity:1}}',
     '@keyframes walkOut{0%{transform:translateX(0);opacity:1}70%{opacity:1}100%{transform:translateX(-22px);opacity:0}}',
     '@keyframes walkIn{0%{transform:translateX(-22px);opacity:0}30%{opacity:1}100%{transform:none;opacity:1}}',
     '.code{animation:flick 3.2s steps(1,end) infinite}',
     '@keyframes flick{0%,100%{opacity:1}58%{opacity:.5}62%{opacity:1}}',
     '.pose-stand{animation:stretch 1.4s steps(1,end) infinite}',
     '@keyframes stretch{0%,100%{transform:translateY(0)}50%{transform:translateY(-1px)}}',
-    '.cup{animation:cupIn .45s steps(4,end)}',
-    '@keyframes cupIn{0%{transform:translateY(3px);opacity:0}100%{transform:none;opacity:1}}',
-    '@media (prefers-reduced-motion:reduce){.bob,.hand-a,.hand-b,.leg-a,.leg-b,.code,.pose-stand,.cup,.figure{animation:none!important}}',
+    '@media (prefers-reduced-motion:reduce){.bob,.hand-a,.hand-b,.leg-a,.leg-b,.code,.pose-stand,.figure,.card.show,#cup.sip,.minicup.full svg{animation:none!important}}',
     '@media (prefers-color-scheme:dark){:host{color:#e7eaf3}.card,.panel{background:#1c2130;border-color:#2b3247}',
     '.tag{background:#252c3d;color:#98a2b3}.badge{color:#a9b2c7}.icon:hover{background:#252c3d}p{color:#a9b2c7}',
     '.ghost{background:#252c3d;border-color:#2f374b;color:#dfe5f2}.ghost:hover{background:#2c3549}',
@@ -669,14 +704,12 @@
     '    <label class="field"><span data-i18n="lang">语言</span><select id="fLang"><option value="auto" data-i18n="langAuto">跟随系统</option><option value="zh">中文</option><option value="en">English</option></select></label>',
     '    <div class="stat" id="statWork"><span data-i18n="statWork">今日工作</span><b id="statWorkVal">0 分钟</b></div>',
     '    <label class="field"><span data-i18n="interval">提醒间隔</span><input id="fInterval" type="number" min="5" max="180" step="5"><em data-i18n="unitMinute">分钟</em></label>',
-    '    <label class="field"><span data-i18n="workHours">工作时段</span><input id="fWorkStart" type="time"><b>–</b><input id="fWorkEnd" type="time"></label>',
-    '    <label class="field"><span data-i18n="lunch">午休</span><input id="fLunch" type="checkbox"><input id="fLunchStart" type="time"><b>–</b><input id="fLunchEnd" type="time"></label>',
     '    <label class="field"><span data-i18n="sound">提示音</span><input id="fSound" type="checkbox"></label>',
     '    <label class="field"><span data-i18n="volume">提示音量</span><input id="fVolume" type="range" min="0" max="100" step="5"><em class="scaleval" id="fVolumeVal">70%</em></label>',
     '    <label class="field"><span data-i18n="waterOn">喝水提醒</span><input id="fWaterOn" type="checkbox"><b class="drinkcount" id="drinkCount">0</b><em>/</em><input id="fWaterGoal" type="number" min="1" max="20" step="1"><em data-i18n="unitCup">杯</em></label>',
-    '    <label class="field"><span data-i18n="workRecord">工作记录</span><input id="fShowWork" type="checkbox"><em data-i18n="workRecordAuto">自动累计开机时长</em></label>',
-    '    <label class="field"><span data-i18n="size">画面大小</span><input id="fScale" type="range" min="50" max="300" step="5"><em class="scaleval" id="fScaleVal">125%</em></label>',
-    '    <label class="field"><span data-i18n="fontSize">时间字号</span><input id="fFont" type="range" min="20" max="48" step="2"><em class="scaleval" id="fFontVal">32px</em></label>',
+    '    <label class="field"><span data-i18n="workRecord">工作记录</span><input id="fShowWork" type="checkbox"><em data-i18n="workRecordAuto">累计工作时段内在岗时长</em></label>',
+    '    <label class="field"><span data-i18n="size">画面大小</span><input id="fScale" type="range" min="50" max="300" step="5"><em class="scaleval" id="fScaleVal">100%</em></label>',
+    '    <label class="field"><span data-i18n="fontSize">角标字号</span><input id="fFont" type="range" min="20" max="48" step="2"><em class="scaleval" id="fFontVal">32px</em></label>',
     '    <div class="row"><button class="ghost" id="testNow" data-i18n="testNow">立即测试</button><button class="ghost" id="resumeBtn" hidden data-i18n="resume">恢复提醒</button></div>',
     '    <p class="note" id="waterNote"></p>',
     '    <p class="note" data-i18n="guide">参考《中国居民膳食指南（2022）》：成年男性每天饮水 1700ml、女性 1500ml。</p>',
@@ -688,7 +721,7 @@
     '      <button class="ghost" id="pauseToday" data-i18n="pauseToday">不再提醒</button></div>',
     '  </section>',
     '  <button class="menu mini" id="miniBtn" type="button" title="收起到输入框" aria-label="收起到输入框" data-i18n-title="miniCollapse" data-i18n-aria="miniCollapse"><span></span></button>',
-'  <button class="menu" id="menuBtn" type="button" title="设置" aria-label="设置" data-i18n-title="settings" data-i18n-aria="settings"><span></span><span></span><span></span></button>',
+    '  <button class="menu" id="menuBtn" type="button" title="设置" aria-label="设置" data-i18n-title="settings" data-i18n-aria="settings"><span></span><span></span><span></span></button>',
     '  <button class="pet" id="pet" type="button" aria-label="久坐提醒" data-i18n-aria="petLabel">',
     '    <span class="stage">',
     '    <svg class="scene" viewBox="0 0 36 28" aria-hidden="true">',
@@ -821,7 +854,6 @@
     '    </svg>',
     '    </span>',
     '    <span class="chips">',
-    '      <i class="blabel" id="badgeLabel" data-i18n="badgeLabel">下次提醒</i>',
     '      <span class="badge" id="badge">—</span>',
     '    </span>',
     '  </button>',
@@ -846,7 +878,6 @@
 
   var pet = shadow.getElementById('pet')
   var badge = shadow.getElementById('badge')
-  var badgeLabel = shadow.getElementById('badgeLabel')
   var card = shadow.getElementById('card')
   var panel = shadow.getElementById('panel')
   var hint = shadow.getElementById('hint')
@@ -864,15 +895,12 @@
   var pc = shadow.getElementById('pc')
   var cup = shadow.getElementById('cup')
   var cupWater = shadow.getElementById('cupWater')
+  var testNow = shadow.getElementById('testNow')
+  var resumeBtn = shadow.getElementById('resumeBtn')
 
   var fields = {
     lang: shadow.getElementById('fLang'),
     interval: shadow.getElementById('fInterval'),
-    workStart: shadow.getElementById('fWorkStart'),
-    workEnd: shadow.getElementById('fWorkEnd'),
-    lunch: shadow.getElementById('fLunch'),
-    lunchStart: shadow.getElementById('fLunchStart'),
-    lunchEnd: shadow.getElementById('fLunchEnd'),
     sound: shadow.getElementById('fSound'),
     volume: shadow.getElementById('fVolume'),
     waterOn: shadow.getElementById('fWaterOn'),
@@ -887,6 +915,7 @@
   var fontVal = shadow.getElementById('fFontVal')
 
   var hideTimer = null
+  var sipTimer = null     // 举杯动画的收尾定时器
   var mode = 'boot'
   var retried = false   // 已经重试过一次就不再 10 分钟催，回到正常间隔
   var lastTick = Date.now()
@@ -910,8 +939,12 @@
     })
     paintWaterNote()
     renderStats()
-    renderBadge(Date.now())
-    if (miniOn()) ensureCups(cupsPerDay())
+    renderBadge()
+    Array.prototype.forEach.call(miniCups.children, function (cup, i) {
+      cup.setAttribute('aria-label', t('cupN')(i + 1))
+    })
+    positionCard()
+    positionPanel()
   }
 
   function mount() {
@@ -924,18 +957,7 @@
       if (bs.fontFamily) host.style.setProperty('--hfont', bs.fontFamily)
       if (bs.fontSize) host.style.setProperty('--hsize', bs.fontSize)
     } catch (err) {}
-    applyScale()
-    applyFont()
-    applyLang()
-    syncPc()
-    applyPos()
-    fillForm()
-    paintCup()
-    tick()
-    // 还原上次的迷你/完整形态
-    if (miniOn()) { host.setAttribute('data-mini', ''); miniBar.hidden = false; ensureCups(cupsPerDay()); positionMiniBar(); renderMini(Date.now()) }
-    // 首帧后拉一次远端配置：端口每次启动都变，localStorage 不跨端口
-    hydrate()
+    syncView()
   }
 
   // ---------- 大小 / 位置 ----------
@@ -952,7 +974,7 @@
   }
 
   function scalePercent() {
-    return clampInt(state.settings.scale * 100, 50, 300, 125)
+    return clampInt(state.settings.scale * 100, 50, 300, 100)
   }
 
   // 缩放只改场景的真实尺寸（卡片、面板、角标都是固定字号）。
@@ -969,7 +991,8 @@
 
   // 滑块和滚轮都走这里，保证两处同步
   function setScale(pct) {
-    state.settings.scale = clampInt(pct, 50, 300, 125) / 100
+    markSettings('scale')
+    state.settings.scale = clampInt(pct, 50, 300, 100) / 100
     applyScale()
     fields.scale.value = String(scalePercent())
     scaleVal.textContent = scalePercent() + '%'
@@ -979,11 +1002,16 @@
   // ---------- 画面字号 / 喝水 / 工作时长 ----------
 
   // 字号只作用于挂件画面（时间角标），设置面板跟随 Harness 本体
+  function badgeFont() {
+    return clampInt(state.settings.uiFont, 20, 48, 32)
+  }
+
   function applyFont() {
-    host.style.setProperty('--ui', clampInt(state.settings.uiFont, 20, 48, 32) + 'px')
+    host.style.setProperty('--ui', badgeFont() + 'px')
   }
 
   function setFont(px) {
+    markSettings('uiFont')
     state.settings.uiFont = clampInt(px, 20, 48, 32)
     applyFont()
     fields.font.value = String(state.settings.uiFont)
@@ -996,63 +1024,50 @@
     return clampInt(state.settings.waterGoal, 1, 20, 8)
   }
 
-  // 工作时段内的有效分钟数（扣掉午休）
-  function workMinutes() {
-    var ws = toMin(state.settings.workStart, 540)
-    var we = toMin(state.settings.workEnd, 1080)
-    if (we <= ws) we += 1440
-    var total = we - ws
-    if (state.settings.lunch) {
-      var ls = toMin(state.settings.lunchStart, 720)
-      var le = toMin(state.settings.lunchEnd, 810)
-      if (le < ls) le += 1440
-      var a = Math.max(ws, ls), b = Math.min(we, le)
-      if (b > a) total -= b - a
-    }
-    return Math.max(60, total)
-  }
-
-  // 杯子涨满一次的时长 = 有效工作分钟 ÷ 每天杯数
-  function fillMs() {
-    return Math.max(5 * 60000, Math.round(workMinutes() * 60000 / cupsPerDay()))
-  }
-
-  // 面板里那句「工作时段内约 56 分钟一杯」
+  // 面板里那句「每 60 分钟一杯」
   function paintWaterNote() {
-    waterNote.textContent = t('waterNote')(Math.round(fillMs() / 60000))
+    waterNote.textContent = t('waterNote')
   }
 
-  // 水杯水位：p=0 空，p=1 满；用 scaleY 从底部涨上来
+  function waterLevel() {
+    return state.settings.waterOn ? Math.min(1, state.waterMs / CUP_MS) : 0
+  }
+
   function paintCup() {
-    if (!cupWater) return
-    var p = state.settings.waterOn ? Math.min(1, state.waterMs / fillMs()) : 0
+    var p = waterLevel()
     cupWater.style.transform = 'scaleY(' + p.toFixed(4) + ')'
     cupWater.style.opacity = p <= 0.001 ? '0' : '1'
   }
 
-  function drink() {
-    if (!state.settings.waterOn) return
+  function recordDrink(count) {
+    markDay('waterMs', 'drinks')
+    state.drinks = count
     state.waterMs = 0
-    state.drinks += 1
-    drinkCount.textContent = String(state.drinks)
-    save()
+    state.fullSince = null
+    state.chimeCup = -1
+    state.fullRetried = false
+    renderStats()
+    renderBadge()
     paintCup()
-    renderBadge(Date.now())
-    // 喝一口的反馈：水杯闪一下
+    renderMini(Date.now())
     cup.classList.remove('sip')
     void cup.getBoundingClientRect()
     cup.classList.add('sip')
-    // 举杯喝一口的动画：只在完整挂件、人坐在位子上时播
-    var cur = host.getAttribute('data-mode')
-    var canSip = !miniOn() && !state.away && state.pcOn &&
-      cur !== 'off' && cur !== 'boot' && cur !== 'away' && cur !== 'leaving' && cur !== 'returning' && cur !== 'sip'
-    if (canSip) {
-      if (sipTimer) clearTimeout(sipTimer)
-      var back = cur === 'stand' ? 'stand' : 'sit'
+    save()
+  }
+
+  function drink() {
+    if (!state.settings.waterOn) return
+    recordDrink(state.drinks + 1)
+    if (!miniOn() && !state.away && state.pcOn && (mode === 'sit' || mode === 'stand')) {
       setMode('sip')
       sipTimer = setTimeout(function () {
         sipTimer = null
-        if (host.getAttribute('data-mode') === 'sip') setMode(back)
+        if (mode === 'sip') {
+          var changed = settleElapsed(Date.now())
+          setMode(card.hidden ? 'sit' : 'stand')
+          if (changed && timerLeader) save(false)
+        }
       }, 1100)
     }
   }
@@ -1085,55 +1100,33 @@
 
   // 点第 i 杯：连着前面的未喝杯一起算掉（点没满的也算喝）
   function drinkTo(i) {
-    if (i < state.drinks) return
-    state.drinks = Math.min(cupsPerDay(), i + 1)
-    state.waterMs = 0
-    state.fullSince = null
-    state.chimeCup = -1
-    drinkCount.textContent = String(state.drinks)
-    paintCup()
-    renderMini(Date.now())
-    renderBadge(Date.now())
-    cup.classList.remove('sip')
-    void cup.getBoundingClientRect()
-    cup.classList.add('sip')
+    if (!state.settings.waterOn || i < state.drinks) return
+    recordDrink(Math.min(cupsPerDay(), i + 1))
     playChime()
-    save()
   }
 
   function onCupClick(event) {
     if (Date.now() < miniSuppressClick) return
     event.stopPropagation()
-    drinkTo(Number(event.currentTarget.getAttribute('data-i')))
+    requestDrinkTo(Number(event.currentTarget.getAttribute('data-i')))
   }
 
   function renderMini(now) {
     if (miniBar.hidden) return
     ensureCups(cupsPerDay())
-    var lvl = Math.min(1, state.waterMs / fillMs())
+    var lvl = waterLevel()
     var grow = 1
     if (state.fullSince) grow = 1 + Math.min(1, (now - state.fullSince) / GROW_MS)
     var kids = miniCups.children
     for (var i = 0; i < kids.length; i++) {
       var b = kids[i]
       var w = b.querySelector('.mwater')
-      if (i < state.drinks) {
-        b.className = 'minicup done'
-        w.style.transform = 'scaleY(0.0000)'
-        w.style.opacity = '0'
-        b.style.transform = 'scale(1)'
-      } else if (i === state.drinks) {
-        var full = lvl >= 1
-        b.className = full ? 'minicup full' : 'minicup'
-        w.style.transform = 'scaleY(' + lvl.toFixed(4) + ')'
-        w.style.opacity = lvl <= 0.001 ? '0' : '1'
-        b.style.transform = 'scale(' + grow.toFixed(3) + ')'
-      } else {
-        b.className = 'minicup empty'
-        w.style.transform = 'scaleY(0.0000)'
-        w.style.opacity = '0'
-        b.style.transform = 'scale(1)'
-      }
+      var active = i === state.drinks
+      var level = active ? lvl : 0
+      b.className = 'minicup' + (i < state.drinks ? ' done' : !active ? ' empty' : lvl >= 1 ? ' full' : '')
+      w.style.transform = 'scaleY(' + level.toFixed(4) + ')'
+      w.style.opacity = level <= 0.001 ? '0' : '1'
+      b.style.transform = 'scale(' + (active ? grow : 1).toFixed(3) + ')'
     }
   }
 
@@ -1171,41 +1164,65 @@
     miniBar.style.bottom = Math.round(Math.max(2, window.innerHeight - r.bottom + 4)) + 'px'
   }
 
-  function setMini(on) {
-    var next = !!on && !!state.settings.waterOn
-    state.settings.mini = next
-    if (next) {
-      if (!state.pcOn) { state.pcOn = true; state.offWork = false }
-      host.setAttribute('data-mini', '')
-      closePanel()
+  function syncMini() {
+    var on = miniOn()
+    host.toggleAttribute('data-mini', on)
+    miniBar.hidden = !on
+    miniBtn.disabled = !state.settings.waterOn
+    testNow.disabled = on
+    if (on) {
       hideCard()
-      miniBar.hidden = false
-      ensureCups(cupsPerDay())
-      positionMiniBar()
       renderMini(Date.now())
-    } else {
-      host.removeAttribute('data-mini')
-      miniBar.hidden = true
-      applyPos()
-    }
-    save()
+      positionMiniBar()
+    } else applyPos()
   }
 
-  // 满杯：记下时刻准备变大，并响一声
+  function setMini(on) {
+    settleElapsed(Date.now())
+    state.settings.mini = !!on && !!state.settings.waterOn
+    if (miniOn() && !state.pcOn) {
+      if (state.offWork) markDay('workedMs', 'waterMs', 'drinks')
+      if (timerLeader) startWork(true)
+      else dispatch('start')
+    }
+    if (timerLeader) {
+      state.nextDueAt = null
+      retried = false
+    }
+    closePanel()
+    hideCard()
+    syncMini()
+    if (!miniOn()) setMode(state.pcOn ? 'sit' : 'boot')
+    if (timerLeader) save(false)
+  }
+
+  // 满杯：记下时刻准备变大，并响一声；被忽略 10 分钟再补一声
   function updateFullCup(now) {
-    if (!state.settings.waterOn) return
-    var lvl = state.waterMs / fillMs()
+    var changed = false
+    if (!state.settings.waterOn || (miniOn() && state.drinks >= cupsPerDay())) return changed
+    var atDeskNow = miniOn() || (state.pcOn && !state.away)
+    var lvl = waterLevel()
     if (lvl >= 1) {
-      if (!state.fullSince) state.fullSince = now
+      if (!state.fullSince) {
+        state.fullSince = now
+        changed = true
+      }
       if (state.chimeCup !== state.drinks) {
         state.chimeCup = state.drinks
-        // 只在工作时段内出声，免得半夜开着电脑还被提醒
-        if (inWorkWindow(now)) playChime()
-        save()
+        state.fullRetried = false
+        changed = true
+        if (atDeskNow) playChime()
+      } else if (!state.fullRetried && atDeskNow && now - state.fullSince >= RETRY_MS) {
+        state.fullRetried = true
+        changed = true
+        playChime()
       }
     } else if (state.fullSince) {
       state.fullSince = null
+      state.fullRetried = false
+      changed = true
     }
+    return changed
   }
 
   function fmtDuration(ms) {
@@ -1217,6 +1234,266 @@
   function dayKeyOf(ts) {
     var d = new Date(ts)
     return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate()
+  }
+
+  var timerLeader = false
+  var timerAcquiring = false
+  var pageInactive = false
+  var timerLock = null
+  var releaseTimer = null
+  var processingCommand = false
+  var commandAt = 0
+
+  function hasWebLocks() {
+    return !!(navigator.locks && typeof navigator.locks.request === 'function')
+  }
+
+  function updatePresence() {
+    try {
+      var presence = JSON.parse(localStorage.getItem(PRESENCE_KEY)) || {}
+      if (!presence || typeof presence !== 'object' || Array.isArray(presence)) presence = {}
+      var now = Date.now()
+      Object.keys(presence).forEach(function (id) {
+        if (!presence[id] || now - presence[id].at > 7000) delete presence[id]
+      })
+      presence[INSTANCE_ID] = { at: now, visible: !document.hidden }
+      localStorage.setItem(PRESENCE_KEY, JSON.stringify(presence))
+    } catch (err) {}
+  }
+
+  function removePresence() {
+    try {
+      var presence = JSON.parse(localStorage.getItem(PRESENCE_KEY)) || {}
+      delete presence[INSTANCE_ID]
+      localStorage.setItem(PRESENCE_KEY, JSON.stringify(presence))
+    } catch (err) {}
+  }
+
+  function hasVisiblePeer() {
+    try {
+      var presence = JSON.parse(localStorage.getItem(PRESENCE_KEY)) || {}
+      var now = Date.now()
+      return Object.keys(presence).some(function (id) {
+        return id !== INSTANCE_ID && presence[id] && presence[id].visible && now - presence[id].at <= 7000
+      })
+    } catch (err) { return false }
+  }
+
+  function atDesk() {
+    return miniOn() || (state.pcOn && !state.away)
+  }
+
+  function settleElapsed(now) {
+    if (state.dayKey !== dayKeyOf(now)) {
+      resetForDay()
+      return false
+    }
+    var delta = now - lastTick
+    if (delta < 0) return false
+    lastTick = now
+    if (!timerLeader || !(delta > 0 && delta < 2 * 60 * 1000)) return false
+    if (!atDesk()) return false
+    state.workedMs += delta
+    if (!state.offWork && state.settings.waterOn) state.waterMs += delta
+    return true
+  }
+
+  function clearProgress() {
+    state.workedMs = 0
+    state.drinks = 0
+    state.waterMs = 0
+    state.fullSince = null
+    state.chimeCup = -1
+    state.fullRetried = false
+  }
+
+  function resetForDay() {
+    state.dayKey = dayKeyOf(Date.now())
+    clearProgress()
+    state.settings.mini = false
+    state.pcOn = false
+    state.offWork = false
+    state.away = false
+    state.nextDueAt = null
+    state.pausedUntil = null
+    dirtyDay = {}
+    localDayReset = true
+    hydrateBase = hydrationBaseState()
+    hydrateBaseAt = Date.now()
+    retried = false
+    lastTick = Date.now()
+    hideCard()
+    closePanel()
+    syncMini()
+    syncPc()
+    setMode('boot')
+    renderStats()
+    renderBadge()
+  }
+
+  function adoptSnapshot(saved) {
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return
+    if (Number.isFinite(saved.rev) && saved.rev < revision) return
+    restore(saved)
+    if (Number.isFinite(saved.rev)) revision = Math.max(revision, saved.rev)
+    if (Number.isFinite(saved.timingAt)) lastTick = saved.timingAt
+    if (saved.hostHydrated === true) {
+      sharedHostSnapshot = true
+      hydrated = true
+      hydrateFailed = false
+    } else if (!sharedHostSnapshot) {
+      adoptPendingHydration(saved)
+    }
+    syncView()
+  }
+
+  function readSnapshot() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) } catch (err) { return null }
+  }
+
+  function becomeLeader() {
+    timerLeader = true
+    var saved = readSnapshot()
+    if (saved) {
+      if (Number.isFinite(saved.rev) && saved.rev > initialRevision && saved.hostHydrated === true) {
+        sharedHostSnapshot = true
+        hydrated = true
+        hydrateFailed = false
+      }
+      restore(saved)
+      if (saved.hostHydrated !== true && !sharedHostSnapshot) adoptPendingHydration(saved)
+      if (Number.isFinite(saved.rev)) revision = Math.max(revision, saved.rev)
+      if (Number.isFinite(saved.timingAt)) lastTick = saved.timingAt
+    }
+    drainCommands()
+    tick()
+    if (!hydrated && !hydratePending) hydrate(0, initial || hostState(), initialAt || lastTick)
+    if (!readSnapshot()) save(false)
+  }
+
+  function acquireTimer() {
+    if (pageInactive || timerLeader || timerAcquiring || (document.hidden && hasVisiblePeer())) return
+    var locks = hasWebLocks() ? navigator.locks : null
+    if (locks) {
+      timerAcquiring = true
+      locks.request(TIMER_LOCK, { ifAvailable: true }, function (lock) {
+        if (pageInactive || !lock || timerLeader) return false
+        timerLock = lock
+        timerAcquiring = false
+        becomeLeader()
+        return new Promise(function (resolve) { releaseTimer = resolve }).then(function () { return true })
+      }).then(function (acquired) {
+        if (!acquired || pageInactive) return
+        timerLeader = false
+        timerLock = null
+        releaseTimer = null
+        tick()
+        if (!document.hidden) setTimeout(acquireTimer, 0)
+      }).catch(function () {}).then(function () {
+        timerAcquiring = false
+      })
+      return
+    }
+    try {
+      var owner = JSON.parse(localStorage.getItem(OWNER_KEY))
+      if (owner && owner.id !== INSTANCE_ID && owner.expires > Date.now()) return
+      localStorage.setItem(OWNER_KEY, JSON.stringify({ id: INSTANCE_ID, expires: Date.now() + 5000 }))
+      becomeLeader()
+    } catch (err) { becomeLeader() }
+  }
+
+  function maintainTimer() {
+    if (pageInactive) return
+    updatePresence()
+    if (timerLeader) {
+      if (document.hidden && hasVisiblePeer()) {
+        stopTimer()
+        return
+      }
+      if (!hasWebLocks()) {
+        try {
+          var owner = JSON.parse(localStorage.getItem(OWNER_KEY))
+          if (owner && owner.id !== INSTANCE_ID && owner.expires > Date.now()) {
+            timerLeader = false
+            return
+          }
+          localStorage.setItem(OWNER_KEY, JSON.stringify({ id: INSTANCE_ID, expires: Date.now() + 5000 }))
+        } catch (err) {}
+      }
+      return
+    }
+    acquireTimer()
+  }
+
+  function stopTimer() {
+    if (!timerLeader) return
+    tick()
+    flushState()
+    var release = releaseTimer
+    timerLeader = false
+    timerLock = null
+    releaseTimer = null
+    if (release) release()
+    try { localStorage.removeItem(OWNER_KEY) } catch (err) {}
+    lastTick = Date.now()
+  }
+
+  function enqueueCommand(name, args, at) {
+    try {
+      var queue = JSON.parse(localStorage.getItem(COMMAND_KEY)) || []
+      if (!Array.isArray(queue)) queue = []
+      queue.push({ id: INSTANCE_ID + '-' + Date.now() + '-' + Math.random(), name: name, args: args, at: at })
+      localStorage.setItem(COMMAND_KEY, JSON.stringify(queue))
+    } catch (err) {}
+  }
+
+  function dispatch(name, args) {
+    var at = Date.now()
+    if (args === undefined || args === null) args = {}
+    if (timerLeader) perform(name, args, at)
+    else enqueueCommand(name, args, at)
+  }
+
+  function drainCommands() {
+    if (!timerLeader || processingCommand) return
+    var queue
+    try { queue = JSON.parse(localStorage.getItem(COMMAND_KEY)) || [] } catch (err) { return }
+    if (!Array.isArray(queue) || !queue.length) return
+    localStorage.setItem(COMMAND_KEY, '[]')
+    processingCommand = true
+    try {
+      queue.forEach(function (command) { perform(command.name, command.args, command.at) })
+    } finally {
+      processingCommand = false
+    }
+  }
+
+  function actionNow() {
+    return commandAt || Date.now()
+  }
+
+  function perform(name, args, at) {
+    commandAt = at
+    settleElapsed(at)
+    try {
+      if (name === 'ack') ack()
+      else if (name === 'snooze') snooze()
+      else if (name === 'pause') pauseToday()
+      else if (name === 'resume') resume()
+      else if (name === 'away') goAway()
+      else if (name === 'back') comeBack()
+      else if (name === 'power') togglePc()
+      else if (name === 'drink') drink()
+      else if (name === 'drinkTo') drinkTo(args)
+      else if (name === 'preview') preview()
+      else if (name === 'start') startWork()
+      else if (name === 'settings') applySetting(args.key, args.value)
+      else if (name === 'form') applyForm(args)
+      else if (name === 'position') applyPosition(args.pos)
+      else if (name === 'miniPos') applyMiniPosition(args.pos)
+    } finally {
+      commandAt = 0
+    }
   }
 
   // 按锚点算位置，再夹进视口；夹完回写偏移，窗口变化时不会越跑越偏
@@ -1284,9 +1561,10 @@
 
   function setMode(next) {
     if (mode === next) return
+    if (sipTimer) { clearTimeout(sipTimer); sipTimer = null }
     mode = next
     host.setAttribute('data-mode', next)
-    renderBadge(Date.now()) // 动作一变，角标的状态词立刻跟着变
+    renderBadge() // 动作一变，角标的状态词立刻跟着变
   }
 
   function syncPc() {
@@ -1298,10 +1576,38 @@
     else host.removeAttribute('data-open')
   }
 
+  function positionFloating(node, anchor) {
+    if (node.hidden) return
+    var vp = viewportSize()
+    var margin = 10
+    var maxWidth = Math.max(0, vp.w - margin * 2)
+    var width = Math.min(340, maxWidth)
+    node.style.width = width + 'px'
+    var nw = node.offsetWidth || width
+    var nh = node.offsetHeight || 0
+    var left = Math.min(Math.max(margin, anchor.right - nw), Math.max(margin, vp.w - nw - margin))
+    var top = anchor.top - nh - margin
+    if (top < margin) {
+      var below = anchor.bottom + margin
+      if (below + nh <= vp.h - margin) top = below
+      else top = Math.max(margin, vp.h - nh - margin)
+    }
+    node.style.position = 'fixed'
+    node.style.left = Math.round(left) + 'px'
+    node.style.top = Math.round(Math.max(margin, Math.min(top, Math.max(margin, vp.h - nh - margin)))) + 'px'
+    node.style.right = 'auto'
+    node.style.bottom = 'auto'
+  }
+
+  function positionCard() {
+    if (!card.hidden) positionFloating(card, pet.getBoundingClientRect())
+  }
+
   function showCard() {
-    panel.hidden = true
+    closePanel()
     card.hidden = false
     syncOpenState()
+    positionCard()
     card.classList.remove('show')
     // 强制重排，让每次弹出都重放动画
     void card.offsetWidth
@@ -1318,27 +1624,18 @@
   // 面板固定在打开那一刻的位置：调整大小时不跟着动，也就不会闪
   function positionPanel() {
     if (panel.hidden) return
-    var vp = viewportSize()
     var anchor = (miniOn() ? miniGear : menuBtn).getBoundingClientRect()
-    var pw = panel.offsetWidth || 340
-    var ph = panel.offsetHeight || 360
-    var margin = 10
-    var left = Math.min(Math.max(margin, anchor.right - pw), Math.max(margin, vp.w - pw - margin))
-    var top = anchor.top - ph - margin
-    if (top < margin) top = margin
-    panel.style.position = 'fixed'
-    panel.style.left = Math.round(left) + 'px'
-    panel.style.top = Math.round(top) + 'px'
-    panel.style.right = 'auto'
-    panel.style.bottom = 'auto'
+    positionFloating(panel, anchor)
   }
 
   function openPanel() {
     hideCard()
+    if (mode === 'stand') setMode('sit')
     fillForm()
     panel.hidden = false
     syncOpenState()
     positionPanel()
+    renderBadge()
   }
 
   function closePanel() {
@@ -1354,23 +1651,17 @@
   function fillForm() {
     fields.lang.value = state.settings.lang === 'zh' || state.settings.lang === 'en' ? state.settings.lang : 'auto'
     fields.interval.value = String(intervalMin())
-    fields.workStart.value = state.settings.workStart
-    fields.workEnd.value = state.settings.workEnd
-    fields.lunch.checked = !!state.settings.lunch
-    fields.lunchStart.value = state.settings.lunchStart
-    fields.lunchEnd.value = state.settings.lunchEnd
     fields.sound.checked = !!state.settings.sound
     fields.volume.value = String(volumePct())
     volumeVal.textContent = volumePct() + '%'
     fields.waterOn.checked = !!state.settings.waterOn
     fields.waterGoal.value = String(cupsPerDay())
-    drinkCount.textContent = String(state.drinks)
     paintWaterNote()
     fields.showWork.checked = !!state.settings.showWork
     fields.scale.value = String(scalePercent())
     scaleVal.textContent = scalePercent() + '%'
-    fields.font.value = String(clampInt(state.settings.uiFont, 20, 48, 32))
-    fontVal.textContent = clampInt(state.settings.uiFont, 20, 48, 32) + 'px'
+    fields.font.value = String(badgeFont())
+    fontVal.textContent = badgeFont() + 'px'
     renderStats()
   }
 
@@ -1380,7 +1671,12 @@
     drinkCount.textContent = String(state.drinks)
   }
 
-  function renderBadge(now) {
+  // 喝水计数只进 tooltip 和面板，画面上不新增元素
+  function waterSuffix() {
+    return state.settings.waterOn ? t('titleWater')(state.drinks, cupsPerDay()) : ''
+  }
+
+  function renderBadge() {
     // 只有三种状态：工作（跟下次提醒时间）、离开、收工
     var text
     // 状态必须和画面上的动作对得上：空椅子=离开、翘腿=收工、坐姿=工作
@@ -1388,149 +1684,114 @@
     else if (!state.pcOn || state.offWork || mode === 'paused' || mode === 'boot' || mode === 'off') text = t('badgeOff')
     else text = t('badgeWork')
     badge.textContent = text
-    badgeLabel.hidden = true
-
-    paintCup()
 
     var title
     if (state.away) title = t('titleAway')
     else if (!state.pcOn) title = state.offWork ? t('titleOffWork') : t('titleOff')
-    else if (mode === 'paused' && state.pausedUntil) title = t('titlePaused')(clockText(state.pausedUntil))
-    else if (mode === 'rest') title = t('titleRest')(state.nextDueAt ? clockText(state.nextDueAt) : '')
+    else if (mode === 'paused' && state.pausedUntil) title = t('titlePaused')
     else if (state.nextDueAt) title = t('titleNext')(clockText(state.nextDueAt))
     else title = t('titleIdle')
-    pet.title = title
+    pet.title = title + waterSuffix()
 
     if (panel.hidden) return
     renderStats()
     if (state.away) hint.textContent = t('hintAway')
     else if (!state.pcOn) hint.textContent = state.offWork ? t('hintOffWork') : t('hintOff')
-    else if (mode === 'paused' && state.pausedUntil) hint.textContent = t('hintPaused')(clockText(state.pausedUntil))
-    else if (mode === 'rest') hint.textContent = t('hintRest')
+    else if (mode === 'paused' && state.pausedUntil) hint.textContent = t('hintPaused')
     else if (state.nextDueAt) hint.textContent = t('hintNext')(clockText(state.nextDueAt))
     else hint.textContent = ''
-    shadow.getElementById('resumeBtn').hidden = mode !== 'paused' || !state.pcOn
+    resumeBtn.hidden = mode !== 'paused' || !state.pcOn
   }
 
   // ---------- 核心状态机 ----------
 
+  function persistTick(changed, rolled, now) {
+    if (!timerLeader || (!changed && !rolled)) return
+    lastWorkSave = now
+    save(false)
+  }
+
   function tick() {
+    drainCommands()
     var now = Date.now()
+    var rolled = state.dayKey !== dayKeyOf(now)
+    if (rolled) resetForDay()
     syncPc()
 
-    // 跨天：喝水、工作时长清零，回到未开机
-    var key = dayKeyOf(now)
-    if (state.dayKey !== key) {
-      state.dayKey = key
-      state.waterMs = 0
-      state.drinks = 0
-      state.fullSince = null
-      state.chimeCup = -1
-      state.workedMs = 0
-      state.pcOn = false
-      state.offWork = false
-      state.away = false
-      state.nextDueAt = null
-      state.pausedUntil = null
-      retried = false
-      save()
-    }
-
-    // 累计工作时长：开机、没离开、在工作时段内；休眠/切页造成的大跳变不计
-    var delta = now - lastTick
-    lastTick = now
-    // 在工作 = 开着机且没离开；迷你模式视为一直在工作
-    var onDesk = miniOn() || (state.pcOn && !state.away)
-    var working = onDesk && inWorkWindow(now)
-    if (delta > 0 && delta < 2 * 60 * 1000) {
-      if (working) state.workedMs += delta
-      // 水杯和站立是两条独立的线：不跟提醒间隔、也不跟工作时段绑定，
-      // 只要人还在电脑前（没收工）就一直蓄水，下班时间喝的水也算数
-      if (onDesk && !state.offWork && state.settings.waterOn) state.waterMs += delta
-      if (now - lastWorkSave > 60 * 1000) {
-        lastWorkSave = now
-        save()
-      }
-    }
+    var changed = settleElapsed(now)
+    var fullChanged = timerLeader && updateFullCup(now)
     paintCup()
-    updateFullCup(now)
 
-    // 迷你模式：只剩喝水这条线，不弹站立卡片
     if (miniOn()) {
       renderMini(now)
       positionMiniBar()
+      renderBadge()
+      persistTick(changed || fullChanged, rolled, now)
       return
     }
 
-    // 离开/回来的走路动画期间不打断
     if (mode === 'leaving' || mode === 'returning' || mode === 'sip') {
-      renderBadge(now)
+      renderBadge()
+      persistTick(changed || fullChanged, rolled, now)
       return
     }
 
-    // 电脑没开机：不提醒，等人点显示器
+    if (!timerLeader) {
+      renderBadge()
+      return
+    }
+
     if (!state.pcOn) {
-      if (state.away) { state.away = false; save() }
+      if (state.away) {
+        state.away = false
+        changed = true
+      }
       hideCard()
       setMode(state.offWork ? 'off' : 'boot')
-      renderBadge(now)
+      renderBadge()
+      persistTick(changed || fullChanged, rolled, now)
       return
     }
 
-    // 不在电脑前：暂停一切提醒
     if (state.away) {
       if (mode !== 'away') setMode('away')
-      renderBadge(now)
+      renderBadge()
+      persistTick(changed || fullChanged, rolled, now)
       return
     }
 
-    // 暂停中
     if (state.pausedUntil && now < state.pausedUntil) {
       if (mode !== 'paused') { hideCard(); setMode('paused') }
-      renderBadge(now)
+      renderBadge()
+      persistTick(changed || fullChanged, rolled, now)
       return
     }
     if (state.pausedUntil && now >= state.pausedUntil) {
       state.pausedUntil = null
       state.nextDueAt = null
-      save()
+      changed = true
     }
 
-    // 不在提醒时段（含午休、下班前 10 分钟）
-    if (!inWorkWindow(now) || isNearWindowEnd(now)) {
-      if (mode === 'stand') hideCard()
-      if (mode !== 'rest') setMode('rest')
-      if (state.nextDueAt !== null) { state.nextDueAt = null; save() }
-      renderBadge(now)
-      return
-    }
-
-    // 进入时段后从「现在」重新起算，不立刻弹
     if (state.nextDueAt === null) {
-      state.nextDueAt = adjustDue(now + intervalMin() * 60000)
-      save()
+      state.nextDueAt = now + intervalMin() * 60000
+      changed = true
     } else if (now - state.nextDueAt > GRACE_MS) {
-      // 睡眠/长时间关页面导致的过期提醒：安静顺延，不补弹
-      state.nextDueAt = adjustDue(now + intervalMin() * 60000)
-      save()
+      state.nextDueAt = now + intervalMin() * 60000
+      changed = true
     }
 
     if (now >= state.nextDueAt) {
       remind(now)
-    } else if (mode === 'stand') {
-      // 卡片还开着，保持站姿
-    } else {
+      changed = true
+    } else if (mode !== 'stand' || card.hidden) {
       setMode('sit')
     }
 
-    renderBadge(now)
+    renderBadge()
+    persistTick(changed || fullChanged, rolled, now)
   }
 
-  function remind(now) {
-    // 第一次提醒没人理 → 10 分钟后再催一次；再没人理 → 回到正常间隔
-    state.nextDueAt = retried ? adjustDue(now + intervalMin() * 60000) : now + RETRY_MS
-    retried = true
-    save()
+  function showReminder(duration) {
     setMode('stand')
     showCard()
     playChime()
@@ -1539,8 +1800,14 @@
       hideTimer = null
       hideCard()
       setMode('sit')
-      renderBadge(Date.now())
-    }, AUTO_HIDE_MS)
+      tick()
+    }, duration)
+  }
+
+  function remind(now) {
+    state.nextDueAt = retried ? now + intervalMin() * 60000 : now + RETRY_MS
+    retried = !retried
+    showReminder(AUTO_HIDE_MS)
   }
 
   // ---------- 交互 ----------
@@ -1549,37 +1816,38 @@
     retried = false
     hideCard()
     setMode('sit')
-    state.nextDueAt = adjustDue(Date.now() + intervalMin() * 60000)
+    state.nextDueAt = actionNow() + intervalMin() * 60000
     save()
-    renderBadge(Date.now())
+    renderBadge()
   }
 
   function snooze() {
     retried = false
     hideCard()
     setMode('sit')
-    state.nextDueAt = Date.now() + SNOOZE_MS
+    state.nextDueAt = actionNow() + SNOOZE_MS
     save()
-    renderBadge(Date.now())
+    renderBadge()
   }
 
   function pauseToday() {
     retried = false
-    state.pausedUntil = nextWorkStart(Date.now())
+    state.pausedUntil = startOfDay(actionNow()) + 86400000
     state.nextDueAt = null
     save()
     hideCard()
     closePanel()
     setMode('paused')
-    renderBadge(Date.now())
+    renderBadge()
   }
 
   function resume() {
     retried = false
     state.pausedUntil = null
-    state.nextDueAt = null
+    state.nextDueAt = actionNow() + intervalMin() * 60000
     save()
-    tick()
+    setMode('sit')
+    renderBadge()
   }
 
   // 离开电脑：小人起身走出画面，回来后重新计时
@@ -1592,7 +1860,7 @@
     hideCard()
     closePanel()
     setMode('leaving')
-    renderBadge(Date.now())
+    renderBadge()
     setTimeout(function () {
       if (state.away && mode === 'leaving') setMode('away')
     }, 1200)
@@ -1606,14 +1874,25 @@
     save()
     closePanel()
     setMode('returning')
-    renderBadge(Date.now())
+    renderBadge()
     setTimeout(function () {
-      if (state.away) return
+      if (state.away || mode !== 'returning') return
+      if (!timerLeader) { setMode('sit'); return }
+      settleElapsed(Date.now())
       setMode('sit')
-      state.nextDueAt = adjustDue(Date.now() + intervalMin() * 60000)
-      save()
-      tick()
+      state.nextDueAt = Date.now() + intervalMin() * 60000
+      save(false)
     }, 1200)
+  }
+
+  function resetProgress() {
+    markDay('workedMs', 'waterMs', 'drinks')
+    state.workedMs = 0
+    state.drinks = 0
+    state.waterMs = 0
+    state.fullSince = null
+    state.chimeCup = -1
+    state.fullRetried = false
   }
 
   // 点显示器：开机开始一天，或者关机收工
@@ -1631,91 +1910,150 @@
       syncPc()
       setMode('off')
       renderStats()
-      renderBadge(Date.now())
+      renderBadge()
       return
     }
     // 开机 = 新的一天：上次是收工状态，就把今天的累积清零
-    if (state.offWork) {
-      state.workedMs = 0
-      state.drinks = 0
-      state.waterMs = 0
-      state.fullSince = null
-      state.chimeCup = -1
-    }
+    if (state.offWork) resetProgress()
     state.pcOn = true
     state.offWork = false
-    state.nextDueAt = adjustDue(Date.now() + intervalMin() * 60000)
+    state.nextDueAt = actionNow() + intervalMin() * 60000
     save()
     closePanel()
     syncPc()
     setMode('sit')
     paintCup()
     renderStats()
-    renderBadge(Date.now())
-    tick()
+    renderBadge()
+  }
+
+  function startWork(skipSave) {
+    localDayReset = false
+    if (!state.pcOn) {
+      if (state.offWork) resetProgress()
+      state.pcOn = true
+      state.offWork = false
+      state.away = false
+      state.nextDueAt = actionNow() + intervalMin() * 60000
+    }
+    retried = false
+    if (!skipSave) save()
+    syncPc()
+    setMode('sit')
+    paintCup()
+    renderStats()
+    renderBadge()
   }
 
   function preview() {
-    if (state.away) state.away = false
+    if (miniOn()) return
+    state.away = false
     if (!state.pcOn) { state.pcOn = true; state.offWork = false }
     save()
     syncPc()
-    closePanel()
-    setMode('stand')
-    showCard()
-    playChime()
-    if (hideTimer) clearTimeout(hideTimer)
-    hideTimer = setTimeout(function () {
-      hideTimer = null
-      hideCard()
-      setMode('sit')
-      renderBadge(Date.now())
-    }, 20 * 1000)
+    showReminder(20 * 1000)
   }
 
   function timingKey() {
-    var s = state.settings
-    return [s.interval, s.workStart, s.workEnd, s.lunch, s.lunchStart, s.lunchEnd].join('|')
+    return String(state.settings.interval)
   }
 
-  function readForm() {
+  function applyForm(values) {
     var before = timingKey()
     var beforeLang = state.settings.lang
-    var lang = fields.lang.value
-    state.settings.lang = lang === 'zh' || lang === 'en' ? lang : 'auto'
-    state.settings.interval = clampInt(fields.interval.value, 5, 180, 30)
-    state.settings.workStart = /^\d{2}:\d{2}$/.test(fields.workStart.value) ? fields.workStart.value : DEFAULTS.workStart
-    state.settings.workEnd = /^\d{2}:\d{2}$/.test(fields.workEnd.value) ? fields.workEnd.value : DEFAULTS.workEnd
-    state.settings.lunch = !!fields.lunch.checked
-    state.settings.lunchStart = /^\d{2}:\d{2}$/.test(fields.lunchStart.value) ? fields.lunchStart.value : DEFAULTS.lunchStart
-    state.settings.lunchEnd = /^\d{2}:\d{2}$/.test(fields.lunchEnd.value) ? fields.lunchEnd.value : DEFAULTS.lunchEnd
-    state.settings.sound = !!fields.sound.checked
-    state.settings.waterOn = !!fields.waterOn.checked
-    state.settings.waterGoal = clampInt(fields.waterGoal.value, 1, 20, 8)
-    state.settings.showWork = !!fields.showWork.checked
-    // 只有跟时间相关的设置变了才重新起算，改喝水量不该重置站立计时
+    markSettings('lang', 'interval', 'sound', 'waterOn', 'waterGoal', 'showWork')
+    state.settings.lang = values.lang === 'zh' || values.lang === 'en' ? values.lang : 'auto'
+    state.settings.interval = clampInt(values.interval, 5, 180, 30)
+    state.settings.sound = !!values.sound
+    state.settings.waterOn = !!values.waterOn
+    state.settings.waterGoal = clampInt(values.waterGoal, 1, 20, 8)
+    state.settings.showWork = !!values.showWork
     if (timingKey() !== before) {
       retried = false
       state.pausedUntil = null
-      state.nextDueAt = state.pcOn ? adjustDue(Date.now() + intervalMin() * 60000) : null
+      state.nextDueAt = state.pcOn ? actionNow() + intervalMin() * 60000 : null
     }
+    if (!state.settings.waterOn) state.settings.mini = false
+    syncMini()
     if (state.settings.lang !== beforeLang) applyLang()
     save()
     fillForm()
-    tick()
+    renderBadge()
   }
 
-  shadow.getElementById('ack').addEventListener('click', ack)
-  shadow.getElementById('snooze').addEventListener('click', snooze)
-  shadow.getElementById('pauseToday').addEventListener('click', pauseToday)
+  function requestForm() {
+    markSettings('lang', 'interval', 'sound', 'waterOn', 'waterGoal', 'showWork')
+    dispatch('form', {
+      lang: fields.lang.value,
+      interval: fields.interval.value,
+      sound: fields.sound.checked,
+      waterOn: fields.waterOn.checked,
+      waterGoal: fields.waterGoal.value,
+      showWork: fields.showWork.checked
+    })
+  }
+
+  function applySetting(key, value) {
+    if (key === 'volume') {
+      markSettings('volume')
+      state.settings.volume = clampInt(value, 0, 100, 70)
+      volumeVal.textContent = state.settings.volume + '%'
+      fields.volume.value = String(state.settings.volume)
+      save()
+      return
+    }
+    if (key === 'scale') setScale(value)
+    else if (key === 'font') setFont(value)
+  }
+
+  function applyPosition(pos) {
+    dirtyPos = true
+    state.pos = Object.assign({}, state.pos, pos)
+    applyPos()
+    save()
+  }
+
+  function applyMiniPosition(pos) {
+    dirtyPos = true
+    state.miniPos = pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)
+      ? { left: pos.left, top: pos.top } : null
+    positionMiniBar()
+    save()
+  }
+
+  function requestAck() { dispatch('ack') }
+  function requestSnooze() { dispatch('snooze') }
+  function requestPause() { dispatch('pause') }
+  function requestResume() { dispatch('resume') }
+  function requestAway() { dispatch('away') }
+  function requestBack() { dispatch('back') }
+  function requestPower() {
+    if (!state.pcOn && state.offWork) markDay('workedMs', 'waterMs', 'drinks')
+    dispatch('power')
+  }
+  function requestDrink() {
+    if (state.settings.waterOn) markDay('waterMs', 'drinks')
+    dispatch('drink')
+  }
+  function requestDrinkTo(i) {
+    if (state.settings.waterOn && i >= state.drinks) markDay('waterMs', 'drinks')
+    dispatch('drinkTo', i)
+  }
+  function requestPreview() { dispatch('preview') }
+
+  shadow.getElementById('ack').addEventListener('click', requestAck)
+  shadow.getElementById('snooze').addEventListener('click', requestSnooze)
+  shadow.getElementById('pauseToday').addEventListener('click', requestPause)
 
   shadow.getElementById('panelClose').addEventListener('click', closePanel)
-  shadow.getElementById('testNow').addEventListener('click', preview)
-  shadow.getElementById('resumeBtn').addEventListener('click', resume)
-  menuBtn.addEventListener('click', function (event) {
-    event.stopPropagation()
-    if (panel.hidden) openPanel()
-    else closePanel()
+  testNow.addEventListener('click', requestPreview)
+  resumeBtn.addEventListener('click', requestResume)
+  ;[menuBtn, miniGear].forEach(function (button) {
+    button.addEventListener('click', function (event) {
+      event.stopPropagation()
+      if (panel.hidden) openPanel()
+      else closePanel()
+    })
   })
 
   miniBtn.addEventListener('click', function (event) {
@@ -1726,13 +2064,6 @@
   miniRestore.addEventListener('click', function (event) {
     event.stopPropagation()
     setMini(false)
-  })
-
-  // 迷你模式也能打开设置：面板贴着杯排上的齿轮按钮弹出
-  miniGear.addEventListener('click', function (event) {
-    event.stopPropagation()
-    if (panel.hidden) openPanel()
-    else closePanel()
   })
 
   // 杯排可以拖着走：先按点击处理，移动超过 4px 才算拖动；双击恢复成跟随输入框
@@ -1781,36 +2112,40 @@
     miniSuppressClick = Date.now() + 300
     var rect = miniBar.getBoundingClientRect()
     state.miniPos = { left: Math.round(rect.left), top: Math.round(rect.top) }
-    save()
+    dirtyPos = true
+    dispatch('miniPos', { pos: state.miniPos })
+  })
+
+  miniBar.addEventListener('pointercancel', function () {
+    miniDrag = null
+    miniBar.classList.remove('dragging')
   })
 
   miniBar.addEventListener('dblclick', function (event) {
     if (event.target.closest('.miniacts')) return
-    state.miniPos = null
-    positionMiniBar()
-    save()
+    dirtyPos = true
+    dispatch('miniPos', { pos: null })
   })
 
   Object.keys(fields).forEach(function (key) {
     if (key === 'scale' || key === 'font' || key === 'volume') return
-    fields[key].addEventListener('change', readForm)
+    fields[key].addEventListener('change', requestForm)
   })
 
-
-
   fields.scale.addEventListener('input', function () {
-    setScale(fields.scale.value)
+    markSettings('scale')
+    dispatch('settings', { key: 'scale', value: fields.scale.value })
   })
 
   fields.font.addEventListener('input', function () {
-    setFont(fields.font.value)
+    markSettings('uiFont')
+    dispatch('settings', { key: 'font', value: fields.font.value })
   })
 
   // 音量：拖动时实时保存，松手响一声试听
   fields.volume.addEventListener('input', function () {
-    state.settings.volume = clampInt(fields.volume.value, 0, 100, 70)
-    volumeVal.textContent = state.settings.volume + '%'
-    save()
+    markSettings('volume')
+    dispatch('settings', { key: 'volume', value: fields.volume.value })
   })
   fields.volume.addEventListener('change', function () {
     playChime()
@@ -1819,7 +2154,8 @@
   // 滚轮缩放（光标在小人上时），每格 5%
   pet.addEventListener('wheel', function (event) {
     event.preventDefault()
-    setScale(scalePercent() + (event.deltaY < 0 ? 5 : -5))
+    markSettings('scale')
+    dispatch('settings', { key: 'scale', value: scalePercent() + (event.deltaY < 0 ? 5 : -5) })
   }, { passive: false })
 
   document.addEventListener('keydown', function (event) {
@@ -1841,7 +2177,7 @@
 
   document.addEventListener('pointerdown', unlockAudio, { once: true, capture: true })
 
-  // 拖动：短按=打开设置，拖动=换位置（位置记在 localStorage）
+  // 短按离开电脑，超过 4px 才开始拖动。
   var drag = null
 
   pet.addEventListener('pointerdown', function (event) {
@@ -1858,6 +2194,7 @@
     if (!drag) return
     if (!drag.moved && Math.abs(event.clientX - drag.x) + Math.abs(event.clientY - drag.y) < 4) return
     drag.moved = true
+    dirtyPos = true
     var vp = viewportSize()
     var size = hostSize()
     var left = Math.max(0, Math.min(event.clientX - drag.dx, Math.max(0, vp.w - size.w)))
@@ -1882,20 +2219,22 @@
       // 点小人 = 离开电脑（还没开机时先点显示器）
       if (!state.pcOn || state.away) return
       if (!card.hidden) hideCard()
-      goAway()
+      requestAway()
       return
     }
     snapCheck()
-    save()
+    dispatch('position', state.pos)
   })
+
+  pet.addEventListener('pointercancel', function () { drag = null })
 
   // 显示器 / 椅子 / 水杯：点它们不触发拖动
   ;[pc, chair, cup].forEach(function (node) {
     node.addEventListener('pointerdown', function (event) { event.stopPropagation() })
   })
-  pc.addEventListener('click', function (event) { event.stopPropagation(); togglePc() })
-  chair.addEventListener('click', function (event) { event.stopPropagation(); comeBack() })
-  cup.addEventListener('click', function (event) { event.stopPropagation(); drink() })
+  pc.addEventListener('click', function (event) { event.stopPropagation(); requestPower() })
+  chair.addEventListener('click', function (event) { event.stopPropagation(); requestBack() })
+  cup.addEventListener('click', function (event) { event.stopPropagation(); requestDrink() })
   ;[pc, chair, cup].forEach(function (node) {
     node.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return
@@ -1904,10 +2243,18 @@
     })
   })
 
-  // 关页面/切换前把待写状态立刻发出去，避免刚拖完就重启导致丢位置
+  // 页面进入冻结/关闭缓存前结算本地状态并释放计时锁；未水合时 flushState 仍禁止写盘
   window.addEventListener('pagehide', function () {
+    pageInactive = true
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null }
-    flushState()
+    removePresence()
+    stopTimer()
+  })
+
+  window.addEventListener('pageshow', function () {
+    pageInactive = false
+    updatePresence()
+    acquireTimer()
   })
 
   // 迷你杯排每秒跟一次：输入框变高、页面滚动都能贴住
@@ -1921,44 +2268,76 @@
 
   window.addEventListener('resize', function () {
     applyPos()
-    positionPanel() // 窗口变了才重新贴一次，调整大小时不动
+    positionCard()
+    positionPanel()
   })
 
-  // 卡片/面板开关、缩放都会改变宿主尺寸；尺寸一变就按锚点重新贴位
   if (typeof ResizeObserver === 'function') {
-    try { new ResizeObserver(function () { applyPos() }).observe(host) } catch (err) {}
+    try {
+      var layoutObserver = new ResizeObserver(function () {
+        applyPos()
+        positionCard()
+        positionPanel()
+      })
+      layoutObserver.observe(host)
+      layoutObserver.observe(card)
+      layoutObserver.observe(panel)
+    } catch (err) {}
   }
 
-  // 多标签页同步：别的标签改了设置/暂停/提醒时间，这边跟上
   window.addEventListener('storage', function (event) {
-    if (event.key !== STORAGE_KEY) return
-    load()
-    applyScale()
-    applyPos()
-    fillForm()
-    paintCup()
-    tick()
+    if (event.key === STORAGE_KEY) {
+      adoptSnapshot(readSnapshot())
+    } else if (event.key === COMMAND_KEY) {
+      drainCommands()
+    } else if (event.key === OWNER_KEY) {
+      if (timerLeader) {
+        if (hasWebLocks()) return
+        try {
+          var owner = JSON.parse(event.newValue)
+          if (owner && owner.id !== INSTANCE_ID && owner.expires > Date.now()) timerLeader = false
+        } catch (err) {}
+      } else acquireTimer()
+    } else if (event.key === PRESENCE_KEY && !timerLeader) {
+      acquireTimer()
+    }
   })
 
-  // 页面重新可见时立刻补一次判断（后台标签页的定时器会被节流）
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) tick()
+    updatePresence()
+    if (document.hidden) {
+      tick()
+      if (timerLeader && hasVisiblePeer()) stopTimer()
+    } else {
+      if (!timerLeader) tick()
+      acquireTimer()
+    }
   })
+
+  // 窗口从最小化恢复时 visibilitychange 不一定触发，聚焦也补一次
+  window.addEventListener('focus', function () { tick() })
 
   // 开发用接口：预览页/对比页可以直接驱动状态（生产环境也留着，无副作用）
   window.__dshStandReminder = {
-    preview: preview,
-    drink: drink,
-    drinkTo: drinkTo,
-    goAway: goAway,
-    comeBack: comeBack,
+    preview: requestPreview,
+    drink: requestDrink,
+    drinkTo: requestDrinkTo,
+    goAway: requestAway,
+    comeBack: requestBack,
     setMode: setMode,
-    togglePc: togglePc,
+    togglePc: requestPower,
     setMini: setMini,
-    // 排查位置问题用：控制台里 __dshStandReminder.debug() 能看到存档是否读回来了
+    ack: requestAck,
+    snooze: requestSnooze,
+    pauseToday: requestPause,
+    resume: requestResume,
     debug: function () {
       return {
         hydrated: hydrated,
+        hydrateFailed: hydrateFailed,
+        timerLeader: timerLeader,
+        timerAcquiring: timerAcquiring,
+        revision: revision,
         pos: JSON.parse(JSON.stringify(state.pos)),
         miniPos: state.miniPos,
         hostLeft: host.style.left,
@@ -1969,8 +2348,41 @@
     get mode() { return host.getAttribute('data-mode') }
   }
 
+  var mounted = false
+  var initial = null
+  var initialAt = 0
+
+  function finishMount() {
+    if (mounted) return
+    mounted = true
+    if (!initial) {
+      initialAt = lastTick
+      initial = hostState()
+    }
+    if (!hydrateBase) {
+      hydrateBase = hydrationBaseState()
+      hydrateBaseAt = initialAt
+    }
+    updatePresence()
+    hydrate(0, initial, initialAt)
+    acquireTimer()
+    if (timerLeader && !readSnapshot()) save(false)
+    setInterval(tick, TICK_MS)
+    setInterval(maintainTimer, 2000)
+    window.dispatchEvent(new Event('dsh-stand-reminder-ready'))
+  }
+
   load()
   mount()
-  setInterval(tick, TICK_MS)
+  if (host.isConnected) finishMount()
+  else {
+    var readyObserver = typeof MutationObserver === 'function' ? new MutationObserver(function () {
+      if (!host.isConnected) return
+      readyObserver.disconnect()
+      finishMount()
+    }) : null
+    if (readyObserver) readyObserver.observe(document.documentElement, { childList: true, subtree: true })
+    else setTimeout(function () { if (host.isConnected) finishMount() }, 300)
+  }
 })()
 

@@ -25,30 +25,22 @@ const store = () => JSON.parse(window.localStorage.getItem('dsh-stand-reminder:v
 const mode = () => host.getAttribute('data-mode')
 const check = (label, ok) => { console.log((ok ? 'PASS  ' : 'FAIL  ') + label); if (!ok) process.exitCode = 1 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const isClock = (s) => /^\d{2}:\d{2}$/.test(s)
 const click = (node) => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
 
 async function main() {
   // 一天里第一次打开：未开机
   check('初始是未开机状态', mode() === 'boot')
   check('屏幕/小人标了关机', host.getAttribute('data-pc') === 'off')
-  check('未开机角标显示收工', el('badge').textContent === '收工' && el('badgeLabel').hidden === true)
+  check('未开机角标显示收工', el('badge').textContent === '收工' && !el('badgeLabel'))
   check('间隔默认 30 分钟', el('fInterval').value === '30')
-  check('工作时段默认 09:00-18:00', el('fWorkStart').value === '09:00' && el('fWorkEnd').value === '18:00')
-  check('午休默认开启且 12:00-13:30', el('fLunch').checked && el('fLunchStart').value === '12:00' && el('fLunchEnd').value === '13:30')
+  check('面板不再有工作时段/午休设置', !el('fWorkStart') && !el('fWorkEnd') && !el('fLunch'))
 
-  // 测试时把工作时段放宽到全天，避免跑在午休/下班时段时判定成 rest
-  el('fWorkStart').value = '00:00'
-  el('fWorkEnd').value = '23:59'
-  el('fLunch').checked = false
-  el('fWorkStart').dispatchEvent(new window.Event('change'))
-
-  // 点显示器 = 开机
+  // 点显示器 = 开机（任何钟点开机都开始计时）
   click(el('pc'))
   check('点显示器后开机进入坐姿', mode() === 'sit')
   check('开机状态写入 data-pc', host.getAttribute('data-pc') === 'on')
   check('开机后角标显示工作', el('badge').textContent === '工作')
-  check('角标不再显示时间标签', el('badgeLabel').hidden === true)
+  check('角标不再显示时间标签', !el('badgeLabel'))
   check('工作记录为自动累计（不带目标值）', el('statWorkVal').textContent.indexOf('/') === -1)
   check('开机已持久化', store().pcOn === true)
 
@@ -67,8 +59,6 @@ async function main() {
   check('点菜单按钮打开设置面板', el('panel').hidden === false)
   check('面板打开时菜单隐藏', host.hasAttribute('data-open'))
   check('间隔默认 30 分钟', el('fInterval').value === '30')
-  check('面板回填放宽后的工作时段', el('fWorkStart').value === '00:00' && el('fWorkEnd').value === '23:59')
-  check('午休已按测试设置关闭', el('fLunch').checked === false)
   check('面板里不再有离开/回来按钮', !el('awayBtn') && !el('backBtn'))
   check('设置面板跟随 Harness 字体', host.style.getPropertyValue('--hfont') !== '')
   check('面板打开后是固定定位', el('panel').style.position === 'fixed' && el('panel').style.left !== '' && el('panel').style.top !== '')
@@ -121,6 +111,7 @@ async function main() {
   check('点过杯子后计数是 1', el('drinkCount').textContent === '1' && store().drinks === 1)
   click(el('cup'))
   check('再点一次计数变 2', el('drinkCount').textContent === '2' && store().drinks === 2)
+  check('小人 tooltip 带水杯计数', /水 2\/8 杯/.test(el('pet').title))
   el('fWaterGoal').value = '10'
   el('fWaterGoal').dispatchEvent(new window.Event('change'))
   check('目标杯数写入 localStorage', store().settings.waterGoal === 10)
@@ -129,11 +120,12 @@ async function main() {
   el('fVolume').value = '100'
   el('fVolume').dispatchEvent(new window.Event('input'))
   check('音量 100% 落盘并更新标签', store().settings.volume === 100 && el('fVolumeVal').textContent === '100%')
-  check('提示里出现反推的间隔', /约 \d+ 分钟一杯/.test(el('waterNote').textContent))
+  check('提示里写明固定蓄水节奏', /每 60 分钟蓄满一杯/.test(el('waterNote').textContent))
   // 关掉喝水提醒：水杯保持空
   el('fWaterOn').checked = false
   el('fWaterOn').dispatchEvent(new window.Event('change'))
   check('关掉喝水提醒后水杯是空的', el('cupWater').style.transform === 'scaleY(0.0000)')
+  check('关掉喝水提醒后 tooltip 不带计数', el('pet').title.indexOf('水 ') === -1)
   el('fWaterOn').checked = true
   el('fWaterOn').dispatchEvent(new window.Event('change'))
 
@@ -216,7 +208,7 @@ async function main() {
   check('喝完后第二杯接上', el('miniCups').children[1].className.indexOf('empty') < 0)
   el('miniCups').children[3].dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   check('点第 4 杯把前面的都算掉', store().drinks === 4 && el('miniCups').children[2].className.indexOf('done') >= 0)
-  check('迷你模式持久化', store().settings.mini === true)
+  check('杯排形态不落盘（重开回到小人）', store().settings.mini === undefined)
 
   // 迷你模式也要能看设置：齿轮按钮
   el('miniGear').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -265,13 +257,13 @@ async function main() {
   check('切到英文后卡片标题变英文', el('card').querySelector('h2').textContent === 'Time to stand up and drink some water')
   check('切到英文后角标变英文', ['Working', 'Away', 'Off'].indexOf(el('badge').textContent) >= 0)
   check('切到英文后面板标签变英文', el('fInterval').parentElement.querySelector('span').textContent === 'Remind every')
-  check('切到英文后喝水提示是英文', /one cup every \d+ min/.test(el('waterNote').textContent))
+  check('切到英文后喝水提示是英文', /One cup per hour/.test(el('waterNote').textContent))
   check('切到英文后按钮是英文', el('ack').textContent === 'I stood up!')
   check('语言选择写入存档', store().settings.lang === 'en')
 
   el('fLang').value = 'zh'
   el('fLang').dispatchEvent(new window.Event('change', { bubbles: true }))
-  check('切回中文后文案恢复', el('ack').textContent === '我站起来了！' && /约 \d+ 分钟一杯/.test(el('waterNote').textContent))
+  check('切回中文后文案恢复', el('ack').textContent === '我站起来了！' && /每 60 分钟蓄满一杯/.test(el('waterNote').textContent))
   el('fLang').value = 'auto'
   el('fLang').dispatchEvent(new window.Event('change', { bubbles: true }))
   check('切回跟随系统用中文', el('ack').textContent === '我站起来了！' && store().settings.lang === 'auto')

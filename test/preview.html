@@ -64,7 +64,10 @@
     var d = new Date()
     saved.dayKey = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate()
     saved.settings = saved.settings || {}
-    if (scaleMatch) saved.settings.scale = Math.min(300, Math.max(50, Number(scaleMatch[1]))) / 100
+    if (scaleMatch) {
+      saved.settings.scale = Math.min(300, Math.max(50, Number(scaleMatch[1]))) / 100
+      saved.settings.sizeVer = 2
+    }
     if (preset) {
       if (preset[1] === 'away') { saved.pcOn = true; saved.away = true; saved.offWork = false }
       else if (preset[1] === 'off') { saved.pcOn = false; saved.away = false; saved.offWork = true }
